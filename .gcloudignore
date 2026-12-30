@@ -1,0 +1,17 @@
+# Keep node_modules/, dist/, firebase-applet-config.json, and .firebaserc unignored
+# so Cloud Run --no-build --run-upload includes runtime dependencies and config.
+
+.git/
+.env*
+.cache/
+node_modules/.cache/
+.turbo/
+coverage/
+*.map
+*.d.ts
+*.tsbuildinfo
+tests/
+*.log
+*.key
+*.pem
+*serviceAccount*

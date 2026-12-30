@@ -1,0 +1,20 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Environment files
+.env*
+!.env.example
+
+# Local Firebase / GCP project config (never commit live config or project ID)
+firebase-applet-config.json
+.firebaserc
+
+# Keys, certificates, and credentials
+*.key
+*.pem
+*serviceAccount*
+
+# Logs and test artifacts
+*.log
+coverage/

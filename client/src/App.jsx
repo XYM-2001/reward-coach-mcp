@@ -1,0 +1,859 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { AlertCircle, ExternalLink } from 'lucide-react';
+import {
+  CATEGORIES,
+  CARD_CATALOG,
+  SAMPLE_PREVIEW_DATA,
+  inferCategory,
+  recommendCard,
+  auditTransactions,
+  buildCoachingPlan,
+  answerQuickQuestion,
+  parseBankCsv,
+} from '../../src/shared/rewardsEngine.js';
+import {
+  OperationType,
+  auth,
+  db,
+  getStandaloneUrl,
+  handleFirestoreError,
+  isEmbeddedIframe,
+  signInWithGoogle,
+  signOutUser,
+} from './lib/firebase.js';
+import {
+  EMPTY_VAULT_SECRETS,
+  decryptVault,
+  encryptVault,
+  listConfiguredProviders,
+  normalizeVaultSecrets,
+} from './lib/vaultCrypto.js';
+import { clampStr } from './components/Modal.jsx';
+import SidebarNav from './components/SidebarNav.jsx';
+import QuickAskCoach from './components/QuickAskCoach.jsx';
+import WalletView from './components/WalletView.jsx';
+import BehaviorAuditView from './components/BehaviorAuditView.jsx';
+import OffersCreditsView from './components/OffersCreditsView.jsx';
+import VaultSyncView from './components/VaultSyncView.jsx';
+import McpAgentView from './components/McpAgentView.jsx';
+
+export default function App() {
+  const [activeView, setActiveView] = useState('coach');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [user, setUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authAlert, setAuthAlert] = useState(null);
+
+  const [cards, setCards] = useState(SAMPLE_PREVIEW_DATA.cards);
+  const [transactions, setTransactions] = useState(SAMPLE_PREVIEW_DATA.transactions);
+  const [offers, setOffers] = useState(SAMPLE_PREVIEW_DATA.offers);
+  const [coachingActions, setCoachingActions] = useState([]);
+
+  // Zero-knowledge vault state lives strictly in React memory.
+  const [vaultMeta, setVaultMeta] = useState(null);
+  const [vaultPassphrase, setVaultPassphrase] = useState('');
+  const [vaultSecrets, setVaultSecrets] = useState(null);
+  const [vaultUnlocked, setVaultUnlocked] = useState(false);
+  const [vaultSessionOnly, setVaultSessionOnly] = useState(false);
+
+  const [toast, setToast] = useState(null);
+  const toastTimerRef = useRef(null);
+
+  const showToast = useCallback((message, tone = 'info') => {
+    setToast({ message, tone });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 4200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const resetToPreview = useCallback(() => {
+    setCards(SAMPLE_PREVIEW_DATA.cards);
+    setTransactions(SAMPLE_PREVIEW_DATA.transactions);
+    setOffers(SAMPLE_PREVIEW_DATA.offers);
+    setCoachingActions([]);
+    setVaultMeta(null);
+    setVaultPassphrase('');
+    setVaultSecrets(null);
+    setVaultUnlocked(false);
+  }, []);
+
+  // Strict auth-gated real-time listeners; zero unauthenticated reads.
+  useEffect(() => {
+    let unsubs = [];
+
+    const clearSubs = () => {
+      unsubs.forEach((fn) => {
+        try {
+          fn();
+        } catch {
+          // ignore cleanup errors
+        }
+      });
+      unsubs = [];
+    };
+
+    const unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
+      clearSubs();
+      setUser(nextUser);
+      setAuthReady(true);
+
+      if (!nextUser) {
+        resetToPreview();
+        return;
+      }
+
+      setAuthAlert(null);
+      setCards([]);
+      setTransactions([]);
+      setOffers([]);
+      setCoachingActions([]);
+      setVaultPassphrase('');
+      setVaultSecrets(null);
+      setVaultUnlocked(false);
+
+      const uid = nextUser.uid;
+      const attach = (colName, setter) => {
+        const q = query(collection(db, colName), where('ownerId', '==', uid));
+        const unsub = onSnapshot(
+          q,
+          (snap) => {
+            setter(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+          },
+          (err) => {
+            showToast(`Could not load ${colName}. Check account permissions.`, 'error');
+            handleFirestoreError(err, OperationType.LIST, colName);
+          }
+        );
+        unsubs.push(unsub);
+      };
+
+      attach('cards', setCards);
+      attach('transactions', setTransactions);
+      attach('offers', setOffers);
+      attach('coachingActions', setCoachingActions);
+
+      try {
+        const vaultSnap = await getDoc(doc(db, 'vaults', uid));
+        if (vaultSnap.exists()) {
+          setVaultMeta(vaultSnap.data());
+        } else {
+          setVaultMeta(null);
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, `vaults/${uid}`);
+      }
+    });
+
+    return () => {
+      unsubAuth();
+      clearSubs();
+    };
+  }, [resetToPreview, showToast]);
+
+  const handleSignIn = useCallback(async () => {
+    setAuthLoading(true);
+    setAuthAlert(null);
+    try {
+      const signedInUser = await signInWithGoogle();
+      showToast(`Signed in as ${signedInUser.displayName || signedInUser.email}.`);
+      return signedInUser;
+    } catch (err) {
+      if (err?.code === 'auth/redirecting-localhost') {
+        return null;
+      }
+      setAuthAlert({
+        message: err?.message || 'Unable to sign in with Google.',
+        showStandaloneLink: Boolean(err?.showStandaloneLink || isEmbeddedIframe()),
+        standaloneUrl: err?.standaloneUrl || getStandaloneUrl(),
+      });
+      return null;
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [showToast]);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await signOutUser();
+      setActiveView('coach');
+      showToast('Signed out. Preview Mode restored.');
+    } catch {
+      showToast('Unable to sign out right now.', 'error');
+    }
+  }, [showToast]);
+
+  // Deferred sign-in: never write to localStorage or pretend to save when signed out.
+  const ensureAuthenticated = useCallback(async () => {
+    if (auth.currentUser) return auth.currentUser;
+    const signedIn = await handleSignIn();
+    return signedIn || auth.currentUser || null;
+  }, [handleSignIn]);
+
+  const apiFetch = useCallback(async (url, options = {}) => {
+    const activeUser = auth.currentUser;
+    if (!activeUser) {
+      throw new Error('Sign in with Google first to use this feature.');
+    }
+    const idToken = await activeUser.getIdToken();
+    const res = await fetch(url, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+        ...(options.headers || {}),
+      },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `Request failed (${res.status}).`);
+    }
+    return data;
+  }, []);
+
+  // Derived analytics & coaching
+  const audit = useMemo(
+    () => auditTransactions({ cards, transactions, offers }),
+    [cards, transactions, offers]
+  );
+
+  const completedActionMap = useMemo(() => {
+    const m = new Map();
+    coachingActions.forEach((a) => {
+      if (a.ruleKey) m.set(a.ruleKey, a.status);
+    });
+    return m;
+  }, [coachingActions]);
+
+  const coachingPlan = useMemo(
+    () =>
+      buildCoachingPlan({
+        cards,
+        transactions,
+        offers,
+        completedKeys: [],
+      }),
+    [cards, transactions, offers]
+  );
+
+  const openActionCount = useMemo(
+    () =>
+      coachingPlan.filter((item) => {
+        const status = completedActionMap.get(item.ruleKey);
+        return status !== 'completed' && status !== 'dismissed';
+      }).length,
+    [coachingPlan, completedActionMap]
+  );
+
+  const activeOfferCount = useMemo(
+    () => offers.filter((o) => o.status === 'active').length,
+    [offers]
+  );
+
+  // Strict Firestore Writers
+  const handleSaveCard = useCallback(
+    async (cardPayload, existingId = null) => {
+      const authed = await ensureAuthenticated();
+      if (!authed) return null;
+
+      try {
+        if (existingId) {
+          const ref = doc(db, 'cards', existingId);
+          await updateDoc(ref, {
+            ...cardPayload,
+            updatedAt: serverTimestamp(),
+          });
+          showToast(`Updated ${cardPayload.name}.`);
+          return existingId;
+        }
+        const docRef = await addDoc(collection(db, 'cards'), {
+          ownerId: authed.uid,
+          ...cardPayload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Added ${cardPayload.name} to your wallet.`);
+        return docRef.id;
+      } catch (err) {
+        showToast('Could not save card changes.', 'error');
+        handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, 'cards');
+        return null;
+      }
+    },
+    [ensureAuthenticated, showToast]
+  );
+
+  const handleUpdateRedemptionMode = useCallback(
+    async (card, nextMode) => {
+      const authed = await ensureAuthenticated();
+      if (!authed) return;
+
+      try {
+        await updateDoc(doc(db, 'cards', card.id), {
+          redemptionMode: nextMode,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Updated redemption mode for ${card.name}.`);
+      } catch (err) {
+        showToast('Could not update redemption mode.', 'error');
+        handleFirestoreError(err, OperationType.UPDATE, `cards/${card.id}`);
+      }
+    },
+    [ensureAuthenticated, showToast]
+  );
+
+  const handleDeleteCard = useCallback(
+    async (card) => {
+      const authed = await ensureAuthenticated();
+      if (!authed) return;
+      try {
+        await deleteDoc(doc(db, 'cards', card.id));
+        showToast(`Removed ${card.name}.`);
+      } catch (err) {
+        showToast('Could not remove card.', 'error');
+        handleFirestoreError(err, OperationType.DELETE, `cards/${card.id}`);
+      }
+    },
+    [ensureAuthenticated, showToast]
+  );
+
+  const handleSeedCredits = useCallback(
+    async (cardId, cardName, builtInCredits = []) => {
+      const authed = await ensureAuthenticated();
+      if (!authed || !builtInCredits.length) return;
+      try {
+        const batch = writeBatch(db);
+        const now = new Date();
+        const yearEnd = `${now.getFullYear()}-12-31`;
+        builtInCredits.slice(0, 12).forEach((credit) => {
+          const ref = doc(collection(db, 'offers'));
+          const amt = Math.min(100000, Math.max(0, Number(credit.rewardAmount) || 0));
+          batch.set(ref, {
+            ownerId: authed.uid,
+            cardId: clampStr(cardId, 100),
+            cardName: clampStr(cardName, 100),
+            kind: 'recurring_credit',
+            title: clampStr(credit.title || 'Statement Credit', 140),
+            merchant: clampStr(credit.merchant || '', 120),
+            category: clampStr(credit.category || 'other', 50),
+            rewardType: 'flat_credit',
+            rewardAmount: amt,
+            minSpend: 0,
+            maxReward: amt,
+            usedAmount: 0,
+            cadence: ['monthly', 'quarterly', 'semiannual', 'annual'].includes(credit.cadence)
+              ? credit.cadence
+              : 'monthly',
+            expiresAt: clampStr(credit.expiresAt || yearEnd, 25),
+            status: 'active',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+        showToast(`Added ${builtInCredits.length} recurring credits for ${cardName}.`);
+      } catch (err) {
+        showToast('Could not add built-in credits.', 'error');
+        handleFirestoreError(err, OperationType.WRITE, 'offers');
+      }
+    },
+    [ensureAuthenticated, showToast]
+  );
+
+  const buildScoredTxRecord = useCallback(
+    (uid, rawTx) => {
+      const cardObj = cards.find((c) => c.id === rawTx.cardId);
+      const numericAmount = Math.min(1000000, Math.max(-1000000, Number(rawTx.amount) || 0));
+      let earned = 0;
+      let optimal = 0;
+      let missed = 0;
+      let optimalCardId = rawTx.cardId;
+      let optimalCardName = rawTx.cardName || cardObj?.name || 'Card';
+      if (numericAmount > 0 && cards.length > 0) {
+        const scored = recommendCard({
+          cards,
+          offers,
+          transactions,
+          merchant: rawTx.merchant,
+          category: rawTx.category,
+          amount: numericAmount,
+        });
+        const actualRec = scored.recommendations.find((r) => r.cardId === rawTx.cardId);
+        const bestRec = scored.best;
+        earned = Number(actualRec?.totalValueUsd ?? 0);
+        optimal = Number(bestRec?.totalValueUsd ?? earned);
+        missed = Math.max(0, Number((optimal - earned).toFixed(2)));
+        optimalCardId = bestRec?.cardId || rawTx.cardId;
+        optimalCardName = bestRec?.cardName || rawTx.cardName || 'Card';
+      }
+      return {
+        ownerId: uid,
+        cardId: clampStr(rawTx.cardId, 100),
+        cardName: clampStr(rawTx.cardName || cardObj?.name || 'Card', 100),
+        merchant: clampStr(rawTx.merchant || 'Merchant', 160),
+        category: clampStr(rawTx.category || 'other', 50),
+        amount: numericAmount,
+        date: clampStr(rawTx.date || new Date().toISOString().slice(0, 10), 20),
+        source: ['manual', 'csv', 'simplefin', 'plaid'].includes(rawTx.source)
+          ? rawTx.source
+          : 'manual',
+        externalId: clampStr(rawTx.externalId || `tx-${Date.now()}`, 120),
+        earnedValueUsd: earned,
+        optimalCardId: clampStr(optimalCardId, 100),
+        optimalCardName: clampStr(optimalCardName, 100),
+        optimalValueUsd: optimal,
+        missedValueUsd: missed,
+        createdAt: serverTimestamp(),
+      };
+    },
+    [cards, offers, transactions]
+  );
+
+  const handleLogPurchase = useCallback(
+    async (rawTx) => {
+      const authed = await ensureAuthenticated();
+      if (!authed) return;
+      try {
+        const record = buildScoredTxRecord(authed.uid, rawTx);
+        await addDoc(collection(db, 'transactions'), record);
+        showToast(`Logged ${record.merchant} purchase.`);
+      } catch (err) {
+        showToast('Could not log purchase.', 'error');
+        handleFirestoreError(err, OperationType.CREATE, 'transactions');
+      }
+    },
+    [ensureAuthenticated, buildScoredTxRecord, showToast]
+  );
+
+  const handleImportTransactions = useCallback(
+    async (rows) => {
+      const authed = await ensureAuthenticated();
+      if (!authed || !rows.length) return;
+      const existingExt = new Set(transactions.map((t) => t.externalId).filter(Boolean));
+      const fresh = rows.filter((r) => !r.externalId || !existingExt.has(r.externalId));
+      if (!fresh.length) {
+        showToast('All CSV rows are already imported.');
+        return;
+      }
+      try {
+        const chunkSize = 400;
+        for (let i = 0; i < fresh.length; i += chunkSize) {
+          const batch = writeBatch(db);
+          fresh.slice(i, i + chunkSize).forEach((row) => {
+            const ref = doc(collection(db, 'transactions'));
+            batch.set(ref, buildScoredTxRecord(authed.uid, row));
+          });
+          await batch.commit();
+        }
+        showToast(`Imported ${fresh.length} transactions (${rows.length - fresh.length} duplicates skipped).`);
+      } catch (err) {
+        showToast('Could not import CSV rows.', 'error');
+        handleFirestoreError(err, OperationType.WRITE, 'transactions');
+      }
+    },
+    [ensureAuthenticated, transactions, buildScoredTxRecord, showToast]
+  );
+
+  const handleDeleteTransaction = useCallback(
+    async (tx) => {
+      const authed = await ensureAuthenticated();
+      if (!authed) return;
+      try {
+        await deleteDoc(doc(db, 'transactions', tx.id));
+        showToast(`Deleted ${tx.merchant} entry.`);
+      } catch (err) {
+        showToast('Could not delete transaction.', 'error');
+        handleFirestoreError(err, OperationType.DELETE, `transactions/${tx.id}`);
+      }
+    },
+    [ensureAuthenticated, showToast]
+  );
+
+  const handleSaveOffer = useCallback(
+    async (offerPayload) => {
+      const authed = await ensureAuthenticated();
+      if (!authed) return;
+      try {
+        await addDoc(collection(db, 'offers'), {
+          ownerId: authed.uid,
+          ...offerPayload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Saved "${offerPayload.title}".`);
+      } catch (err) {
+        showToast('Could not save offer.', 'error');
+        handleFirestoreError(err, OperationType.CREATE, 'offers');
+      }
+    },
+    [ensureAuthenticated, showToast]
+  );
+
+  const handleToggleOfferStatus = useCallback(
+    async (offer, nextStatus) => {
+      const authed = await ensureAuthenticated();
+      if (!authed) return;
+      try {
+        await updateDoc(doc(db, 'offers', offer.id), {
+          status: nextStatus,
+          usedAmount: nextStatus === 'used' ? Number(offer.rewardAmount) || 0 : 0,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(nextStatus === 'used' ? `Marked "${offer.title}" used.` : `Reset "${offer.title}".`);
+      } catch (err) {
+        showToast('Could not update offer status.', 'error');
+        handleFirestoreError(err, OperationType.UPDATE, `offers/${offer.id}`);
+      }
+    },
+    [ensureAuthenticated, showToast]
+  );
+
+  const handleDeleteOffer = useCallback(
+    async (offer) => {
+      const authed = await ensureAuthenticated();
+      if (!authed) return;
+      try {
+        await deleteDoc(doc(db, 'offers', offer.id));
+        showToast(`Removed "${offer.title}".`);
+      } catch (err) {
+        showToast('Could not delete offer.', 'error');
+        handleFirestoreError(err, OperationType.DELETE, `offers/${offer.id}`);
+      }
+    },
+    [ensureAuthenticated, showToast]
+  );
+
+  const handleSetCoachingStatus = useCallback(
+    async (ruleKey, status) => {
+      const authed = await ensureAuthenticated();
+      if (!authed) return;
+      const existing = coachingActions.find((a) => a.ruleKey === ruleKey);
+      try {
+        if (existing) {
+          await updateDoc(doc(db, 'coachingActions', existing.id), {
+            status,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await addDoc(collection(db, 'coachingActions'), {
+            ownerId: authed.uid,
+            ruleKey: clampStr(ruleKey, 120),
+            status,
+            note: '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        showToast(status === 'completed' ? 'Marked coaching action complete.' : 'Dismissed coaching action.');
+      } catch (err) {
+        showToast('Could not save coaching action.', 'error');
+        handleFirestoreError(err, OperationType.WRITE, 'coachingActions');
+      }
+    },
+    [ensureAuthenticated, coachingActions, showToast]
+  );
+
+  // Zero-Knowledge Vault Actions
+  const handleCreateOrUnlockVault = useCallback(
+    async (passphrase, unlockExisting) => {
+      if (vaultSessionOnly && !unlockExisting) {
+        setVaultPassphrase(passphrase);
+        setVaultSecrets(normalizeVaultSecrets(EMPTY_VAULT_SECRETS));
+        setVaultUnlocked(true);
+        showToast('Session-only vault active. Secrets stay in memory only.');
+        return;
+      }
+
+      const authed = await ensureAuthenticated();
+      if (!authed) return;
+
+      try {
+        if (unlockExisting && vaultMeta) {
+          const decrypted = await decryptVault(vaultMeta, passphrase);
+          setVaultPassphrase(passphrase);
+          setVaultSecrets(normalizeVaultSecrets(decrypted));
+          setVaultUnlocked(true);
+          showToast('Encrypted vault unlocked in memory.');
+        } else {
+          const initial = normalizeVaultSecrets(EMPTY_VAULT_SECRETS);
+          const envelope = await encryptVault(initial, passphrase);
+          const payload = {
+            ownerId: authed.uid,
+            version: 1,
+            salt: envelope.salt,
+            iv: envelope.iv,
+            ciphertext: envelope.ciphertext,
+            configuredProviders: [],
+            updatedAt: serverTimestamp(),
+          };
+          await setDoc(doc(db, 'vaults', authed.uid), payload);
+          setVaultMeta({ ...payload, updatedAt: new Date().toISOString() });
+          setVaultPassphrase(passphrase);
+          setVaultSecrets(initial);
+          setVaultUnlocked(true);
+          showToast('Encrypted vault created.');
+        }
+      } catch (err) {
+        showToast(err?.message || 'Unable to unlock or create vault.', 'error');
+      }
+    },
+    [vaultSessionOnly, ensureAuthenticated, vaultMeta, showToast]
+  );
+
+  const handleSaveVaultSecrets = useCallback(
+    async (nextSecretsRaw) => {
+      const normalized = normalizeVaultSecrets(nextSecretsRaw);
+      setVaultSecrets(normalized);
+      if (vaultSessionOnly) {
+        return;
+      }
+      const authed = await ensureAuthenticated();
+      if (!authed || !vaultPassphrase) return;
+      try {
+        const envelope = await encryptVault(normalized, vaultPassphrase);
+        const providers = listConfiguredProviders(normalized);
+        const payload = {
+          ownerId: authed.uid,
+          version: 1,
+          salt: envelope.salt,
+          iv: envelope.iv,
+          ciphertext: envelope.ciphertext,
+          configuredProviders: providers,
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(doc(db, 'vaults', authed.uid), payload);
+        setVaultMeta({ ...payload, updatedAt: new Date().toISOString() });
+      } catch (err) {
+        showToast(err?.message || 'Could not encrypt and save vault.', 'error');
+        handleFirestoreError(err, OperationType.WRITE, `vaults/${authed.uid}`);
+      }
+    },
+    [vaultSessionOnly, ensureAuthenticated, vaultPassphrase, showToast]
+  );
+
+  const handleLockVault = useCallback(() => {
+    setVaultPassphrase('');
+    setVaultSecrets(null);
+    setVaultUnlocked(false);
+    showToast('Vault locked and cleared from memory.');
+  }, [showToast]);
+
+  const handleWipeVault = useCallback(async () => {
+    const authed = await ensureAuthenticated();
+    if (!authed) return;
+    try {
+      await deleteDoc(doc(db, 'vaults', authed.uid));
+      setVaultMeta(null);
+      setVaultPassphrase('');
+      setVaultSecrets(null);
+      setVaultUnlocked(false);
+      showToast('Encrypted vault deleted.');
+    } catch (err) {
+      showToast('Could not wipe vault.', 'error');
+      handleFirestoreError(err, OperationType.DELETE, `vaults/${authed.uid}`);
+    }
+  }, [ensureAuthenticated, showToast]);
+
+  return (
+    <div className="app-shell">
+      <SidebarNav
+        activeView={activeView}
+        onSelectView={setActiveView}
+        mobileMenuOpen={mobileMenuOpen}
+        setMobileMenuOpen={setMobileMenuOpen}
+        user={user}
+        vaultUnlocked={vaultUnlocked}
+        vaultExists={Boolean(vaultMeta)}
+        cardCount={cards.length}
+        actionCount={openActionCount}
+        offerCount={activeOfferCount}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        authLoading={authLoading}
+      />
+
+      <div className="main-area">
+        {authReady && !user && (
+          <div className="preview-banner" role="region" aria-label="Preview mode notice">
+            <div className="preview-banner-text">
+              <span className="preview-dot" aria-hidden="true" />
+              <span>
+                <strong>Preview Mode</strong> — Sign in with Google to save your personal encrypted
+                wallet.
+              </span>
+            </div>
+            <div className="banner-actions">
+              {isEmbeddedIframe() && (
+                <a
+                  href={getStandaloneUrl()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-secondary btn-sm"
+                >
+                  Open in Browser to Sign In
+                  <ExternalLink size={13} aria-hidden="true" />
+                </a>
+              )}
+              <button
+                type="button"
+                className="btn btn-banner"
+                onClick={handleSignIn}
+                disabled={authLoading}
+              >
+                {authLoading ? 'Opening...' : 'Sign in with Google'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <main className="main-content">
+          {authAlert && (
+            <div className="auth-alert-banner" role="alert">
+              <div className="row" style={{ gap: 8 }}>
+                <AlertCircle size={17} aria-hidden="true" />
+                <span>{authAlert.message}</span>
+              </div>
+              <div className="row">
+                {authAlert.showStandaloneLink && (
+                  <a
+                    href={authAlert.standaloneUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-primary btn-sm"
+                  >
+                    Open in Browser to Sign In
+                    <ExternalLink size={13} aria-hidden="true" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setAuthAlert(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeView === 'coach' && (
+            <QuickAskCoach
+              cards={cards}
+              offers={offers}
+              transactions={transactions}
+              categories={CATEGORIES}
+              coachingPlan={coachingPlan}
+              completedActionMap={completedActionMap}
+              onSetCoachingStatus={handleSetCoachingStatus}
+              recommendCard={recommendCard}
+              inferCategory={inferCategory}
+              answerQuickQuestion={answerQuickQuestion}
+              vaultSecrets={vaultSecrets}
+              vaultUnlocked={vaultUnlocked}
+              user={user}
+              apiFetch={apiFetch}
+              onNavigate={setActiveView}
+              onToast={showToast}
+            />
+          )}
+
+          {activeView === 'wallet' && (
+            <WalletView
+              cards={cards}
+              offers={offers}
+              categories={CATEGORIES}
+              catalog={CARD_CATALOG}
+              onSaveCard={handleSaveCard}
+              onUpdateRedemptionMode={handleUpdateRedemptionMode}
+              onDeleteCard={handleDeleteCard}
+              onSeedCredits={handleSeedCredits}
+            />
+          )}
+
+          {activeView === 'audit' && (
+            <BehaviorAuditView
+              cards={cards}
+              audit={audit}
+              categories={CATEGORIES}
+              inferCategory={inferCategory}
+              parseBankCsv={parseBankCsv}
+              onLogPurchase={handleLogPurchase}
+              onImportTransactions={handleImportTransactions}
+              onDeleteTransaction={handleDeleteTransaction}
+            />
+          )}
+
+          {activeView === 'offers' && (
+            <OffersCreditsView
+              cards={cards}
+              offers={offers}
+              categories={CATEGORIES}
+              onSaveOffer={handleSaveOffer}
+              onToggleOfferStatus={handleToggleOfferStatus}
+              onDeleteOffer={handleDeleteOffer}
+            />
+          )}
+
+          {activeView === 'vault' && (
+            <VaultSyncView
+              user={user}
+              cards={cards}
+              vaultMeta={vaultMeta}
+              vaultUnlocked={vaultUnlocked}
+              vaultSecrets={vaultSecrets}
+              vaultSessionOnly={vaultSessionOnly}
+              setVaultSessionOnly={setVaultSessionOnly}
+              onCreateOrUnlockVault={handleCreateOrUnlockVault}
+              onSaveVaultSecrets={handleSaveVaultSecrets}
+              onLockVault={handleLockVault}
+              onWipeVault={handleWipeVault}
+              apiFetch={apiFetch}
+              onToast={showToast}
+              onSignIn={handleSignIn}
+            />
+          )}
+
+          {activeView === 'mcp' && (
+            <McpAgentView
+              user={user}
+              apiFetch={apiFetch}
+              onSignIn={handleSignIn}
+              onToast={showToast}
+            />
+          )}
+        </main>
+      </div>
+
+      {toast && (
+        <div
+          className={`toast-bar ${toast.tone === 'error' ? 'error' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
+          <span>{toast.message}</span>
+        </div>
+      )}
+    </div>
+  );
+}

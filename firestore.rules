@@ -1,0 +1,394 @@
+rules_version = '2';
+
+// =============================================================================
+// RewardCoach Firestore Security Rules (Prototype)
+// =============================================================================
+//
+// Assumed Data Model (Database: reward-coach-db):
+//
+// 1. Collection: cards/{cardId}
+//    - ownerId: string (required, immutable, 1..128, must equal request.auth.uid)
+//    - name: string (required, 1..100)
+//    - issuer: string (required, 0..60)
+//    - network: string (required, 0..30)
+//    - last4: string (required, 0..4 — display suffix only, never full PAN)
+//    - annualFee: number (required, 0..50000)
+//    - rewardCurrency: string (required, 0..60)
+//    - pointValueCents: number (required, > 0 and <= 20)
+//    - pointsBalance: number (required, 0..100000000)
+//    - redemptionMode: string (required, enum: auto_statement_credit | manual_cashback | travel_portal | transfer_partners | undecided)
+//    - multipliers: map (required, size <= 20)
+//    - monthlyCaps: map (required, size <= 10)
+//    - welcomeBonus: map (required, size <= 6)
+//    - transferPartners: list (required, size <= 25)
+//    - notes: string (required, 0..500)
+//    - createdAt: timestamp (required, immutable)
+//    - updatedAt: timestamp (required)
+//
+// 2. Collection: transactions/{txId}
+//    - ownerId: string (required, immutable, 1..128, must equal request.auth.uid)
+//    - cardId: string (required, 0..100)
+//    - cardName: string (required, 0..100)
+//    - merchant: string (required, 0..160)
+//    - category: string (required, 0..50)
+//    - amount: number (required, -1000000..1000000)
+//    - date: string (required, 0..20)
+//    - source: string (required, enum: manual | csv | simplefin | plaid)
+//    - externalId: string (required, 0..120)
+//    - earnedValueUsd: number (required, -1000000..1000000)
+//    - optimalCardId: string (required, 0..100)
+//    - optimalCardName: string (required, 0..100)
+//    - optimalValueUsd: number (required, -1000000..1000000)
+//    - missedValueUsd: number (required, -1000000..1000000)
+//    - createdAt: timestamp (required, immutable)
+//
+// 3. Collection: offers/{offerId}
+//    - ownerId: string (required, immutable, 1..128, must equal request.auth.uid)
+//    - cardId: string (required, 0..100)
+//    - cardName: string (required, 0..100)
+//    - kind: string (required, enum: merchant_offer | recurring_credit)
+//    - title: string (required, 1..140)
+//    - merchant: string (required, 0..120)
+//    - category: string (required, 0..50)
+//    - rewardType: string (required, enum: flat_credit | percent_back | bonus_points)
+//    - rewardAmount: number (required, 0..100000)
+//    - minSpend: number (required, 0..1000000)
+//    - maxReward: number (required, 0..100000)
+//    - usedAmount: number (required, 0..1000000)
+//    - cadence: string (required, enum: once | monthly | quarterly | semiannual | annual)
+//    - expiresAt: string (required, 0..25)
+//    - status: string (required, enum: active | used | expired)
+//    - createdAt: timestamp (required, immutable)
+//    - updatedAt: timestamp (required)
+//
+// 4. Collection: coachingActions/{actionId}
+//    - ownerId: string (required, immutable, 1..128, must equal request.auth.uid)
+//    - ruleKey: string (required, 1..120)
+//    - status: string (required, enum: completed | dismissed | snoozed)
+//    - note: string (required, 0..300)
+//    - createdAt: timestamp (required, immutable)
+//    - updatedAt: timestamp (required)
+//
+// 5. Collection: vaults/{userId}
+//    - ownerId: string (required, immutable, 1..128, must equal userId and request.auth.uid)
+//    - version: number (required, must equal 1)
+//    - salt: string (required, 1..128)
+//    - iv: string (required, 1..64)
+//    - ciphertext: string (required, 1..32768 — client-side AES-256-GCM payload)
+//    - configuredProviders: list (required, size <= 10)
+//    - updatedAt: timestamp (required)
+//
+// 6. Collection: mcpTokens/{tokenId}
+//    - Server Admin SDK only (SHA-256 hashed bearer tokens). Denied to all clients.
+//
+// Access Matrix:
+// - cards/{cardId}
+//     get, list: owner (resource.data.ownerId == request.auth.uid)
+//     create:    owner (request.resource.data.ownerId == request.auth.uid) + isValidCard
+//     update:    owner (resource.data.ownerId == request.auth.uid) + immutable [ownerId, createdAt] + isValidCard
+//     delete:    owner (resource.data.ownerId == request.auth.uid)
+// - transactions/{txId}
+//     get, list: owner (resource.data.ownerId == request.auth.uid)
+//     create:    owner (request.resource.data.ownerId == request.auth.uid) + isValidTransaction
+//     update:    owner (resource.data.ownerId == request.auth.uid) + immutable [ownerId, createdAt] + isValidTransaction
+//     delete:    owner (resource.data.ownerId == request.auth.uid)
+// - offers/{offerId}
+//     get, list: owner (resource.data.ownerId == request.auth.uid)
+//     create:    owner (request.resource.data.ownerId == request.auth.uid) + isValidOffer
+//     update:    owner (resource.data.ownerId == request.auth.uid) + immutable [ownerId, createdAt] + isValidOffer
+//     delete:    owner (resource.data.ownerId == request.auth.uid)
+// - coachingActions/{actionId}
+//     get, list: owner (resource.data.ownerId == request.auth.uid)
+//     create:    owner (request.resource.data.ownerId == request.auth.uid) + isValidCoachingAction
+//     update:    owner (resource.data.ownerId == request.auth.uid) + immutable [ownerId, createdAt] + isValidCoachingAction
+//     delete:    owner (resource.data.ownerId == request.auth.uid)
+// - vaults/{userId}
+//     get, delete: owner (isOwner(userId))
+//     list:        denied (false)
+//     create:      owner (isOwner(userId) && request.resource.data.ownerId == userId) + isValidVault
+//     update:      owner (isOwner(userId)) + immutable [ownerId] + isValidVault
+// - mcpTokens/{tokenId}
+//     read, write: denied (false — Admin SDK only)
+// - /{document=**}
+//     read, write: denied (false — default deny)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Shared Helpers
+    // -------------------------------------------------------------------------
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidShortString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    // -------------------------------------------------------------------------
+    // Per-Collection Schema & Bounds Validators
+    // -------------------------------------------------------------------------
+
+    function isValidCard(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'issuer', 'network', 'last4', 'annualFee',
+          'rewardCurrency', 'pointValueCents', 'pointsBalance', 'redemptionMode',
+          'multipliers', 'monthlyCaps', 'welcomeBonus', 'transferPartners',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'issuer', 'network', 'last4', 'annualFee',
+          'rewardCurrency', 'pointValueCents', 'pointsBalance', 'redemptionMode',
+          'multipliers', 'monthlyCaps', 'welcomeBonus', 'transferPartners',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidShortString(data.ownerId, 128) && data.ownerId.size() >= 1
+        && isValidShortString(data.name, 100) && data.name.size() >= 1
+        && isValidShortString(data.issuer, 60)
+        && isValidShortString(data.network, 30)
+        && isValidShortString(data.last4, 4)
+        && data.annualFee is number && data.annualFee >= 0 && data.annualFee <= 50000
+        && isValidShortString(data.rewardCurrency, 60)
+        && data.pointValueCents is number && data.pointValueCents > 0 && data.pointValueCents <= 20
+        && data.pointsBalance is number && data.pointsBalance >= 0 && data.pointsBalance <= 100000000
+        && data.redemptionMode is string
+        && data.redemptionMode in [
+          'auto_statement_credit',
+          'manual_cashback',
+          'travel_portal',
+          'transfer_partners',
+          'undecided'
+        ]
+        && data.multipliers is map && data.multipliers.size() <= 20
+        && data.monthlyCaps is map && data.monthlyCaps.size() <= 10
+        && data.welcomeBonus is map && data.welcomeBonus.size() <= 6
+        && data.transferPartners is list && data.transferPartners.size() <= 25
+        && isValidShortString(data.notes, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll([
+          'ownerId', 'cardId', 'cardName', 'merchant', 'category', 'amount',
+          'date', 'source', 'externalId', 'earnedValueUsd', 'optimalCardId',
+          'optimalCardName', 'optimalValueUsd', 'missedValueUsd', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'cardId', 'cardName', 'merchant', 'category', 'amount',
+          'date', 'source', 'externalId', 'earnedValueUsd', 'optimalCardId',
+          'optimalCardName', 'optimalValueUsd', 'missedValueUsd', 'createdAt'
+        ])
+        && isValidShortString(data.ownerId, 128) && data.ownerId.size() >= 1
+        && isValidShortString(data.cardId, 100)
+        && isValidShortString(data.cardName, 100)
+        && isValidShortString(data.merchant, 160)
+        && isValidShortString(data.category, 50)
+        && data.amount is number && data.amount >= -1000000 && data.amount <= 1000000
+        && isValidShortString(data.date, 20)
+        && data.source is string && data.source in ['manual', 'csv', 'simplefin', 'plaid']
+        && isValidShortString(data.externalId, 120)
+        && data.earnedValueUsd is number && data.earnedValueUsd >= -1000000 && data.earnedValueUsd <= 1000000
+        && isValidShortString(data.optimalCardId, 100)
+        && isValidShortString(data.optimalCardName, 100)
+        && data.optimalValueUsd is number && data.optimalValueUsd >= -1000000 && data.optimalValueUsd <= 1000000
+        && data.missedValueUsd is number && data.missedValueUsd >= -1000000 && data.missedValueUsd <= 1000000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOffer(data) {
+      return data.keys().hasAll([
+          'ownerId', 'cardId', 'cardName', 'kind', 'title', 'merchant',
+          'category', 'rewardType', 'rewardAmount', 'minSpend', 'maxReward',
+          'usedAmount', 'cadence', 'expiresAt', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'cardId', 'cardName', 'kind', 'title', 'merchant',
+          'category', 'rewardType', 'rewardAmount', 'minSpend', 'maxReward',
+          'usedAmount', 'cadence', 'expiresAt', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidShortString(data.ownerId, 128) && data.ownerId.size() >= 1
+        && isValidShortString(data.cardId, 100)
+        && isValidShortString(data.cardName, 100)
+        && data.kind is string && data.kind in ['merchant_offer', 'recurring_credit']
+        && isValidShortString(data.title, 140) && data.title.size() >= 1
+        && isValidShortString(data.merchant, 120)
+        && isValidShortString(data.category, 50)
+        && data.rewardType is string && data.rewardType in ['flat_credit', 'percent_back', 'bonus_points']
+        && data.rewardAmount is number && data.rewardAmount >= 0 && data.rewardAmount <= 100000
+        && data.minSpend is number && data.minSpend >= 0 && data.minSpend <= 1000000
+        && data.maxReward is number && data.maxReward >= 0 && data.maxReward <= 100000
+        && data.usedAmount is number && data.usedAmount >= 0 && data.usedAmount <= 1000000
+        && data.cadence is string
+        && data.cadence in ['once', 'monthly', 'quarterly', 'semiannual', 'annual']
+        && isValidShortString(data.expiresAt, 25)
+        && data.status is string && data.status in ['active', 'used', 'expired']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCoachingAction(data) {
+      return data.keys().hasAll([
+          'ownerId', 'ruleKey', 'status', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'ruleKey', 'status', 'note', 'createdAt', 'updatedAt'
+        ])
+        && isValidShortString(data.ownerId, 128) && data.ownerId.size() >= 1
+        && isValidShortString(data.ruleKey, 120) && data.ruleKey.size() >= 1
+        && data.status is string && data.status in ['completed', 'dismissed', 'snoozed']
+        && isValidShortString(data.note, 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVault(data) {
+      return data.keys().hasAll([
+          'ownerId', 'version', 'salt', 'iv', 'ciphertext', 'configuredProviders', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'version', 'salt', 'iv', 'ciphertext', 'configuredProviders', 'updatedAt'
+        ])
+        && isValidShortString(data.ownerId, 128) && data.ownerId.size() >= 1
+        && data.version is number && data.version == 1
+        && isValidShortString(data.salt, 128) && data.salt.size() >= 1
+        && isValidShortString(data.iv, 64) && data.iv.size() >= 1
+        && isValidShortString(data.ciphertext, 32768) && data.ciphertext.size() >= 1
+        && data.configuredProviders is list && data.configuredProviders.size() <= 10
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Match Rules
+    // -------------------------------------------------------------------------
+
+    match /cards/{cardId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && hasRequiredFields([
+          'ownerId', 'name', 'issuer', 'network', 'last4', 'annualFee',
+          'rewardCurrency', 'pointValueCents', 'pointsBalance', 'redemptionMode',
+          'multipliers', 'monthlyCaps', 'welcomeBonus', 'transferPartners',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'name', 'issuer', 'network', 'last4', 'annualFee',
+          'rewardCurrency', 'pointValueCents', 'pointsBalance', 'redemptionMode',
+          'multipliers', 'monthlyCaps', 'welcomeBonus', 'transferPartners',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidCard(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidCard(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /transactions/{txId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && hasRequiredFields([
+          'ownerId', 'cardId', 'cardName', 'merchant', 'category', 'amount',
+          'date', 'source', 'externalId', 'earnedValueUsd', 'optimalCardId',
+          'optimalCardName', 'optimalValueUsd', 'missedValueUsd', 'createdAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'cardId', 'cardName', 'merchant', 'category', 'amount',
+          'date', 'source', 'externalId', 'earnedValueUsd', 'optimalCardId',
+          'optimalCardName', 'optimalValueUsd', 'missedValueUsd', 'createdAt'
+        ])
+        && isValidTransaction(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidTransaction(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /offers/{offerId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && hasRequiredFields([
+          'ownerId', 'cardId', 'cardName', 'kind', 'title', 'merchant',
+          'category', 'rewardType', 'rewardAmount', 'minSpend', 'maxReward',
+          'usedAmount', 'cadence', 'expiresAt', 'status', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'cardId', 'cardName', 'kind', 'title', 'merchant',
+          'category', 'rewardType', 'rewardAmount', 'minSpend', 'maxReward',
+          'usedAmount', 'cadence', 'expiresAt', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidOffer(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidOffer(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /coachingActions/{actionId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && hasRequiredFields([
+          'ownerId', 'ruleKey', 'status', 'note', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'ruleKey', 'status', 'note', 'createdAt', 'updatedAt'
+        ])
+        && isValidCoachingAction(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidCoachingAction(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /vaults/{userId} {
+      allow get, delete: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && request.resource.data.ownerId == userId
+        && hasRequiredFields([
+          'ownerId', 'version', 'salt', 'iv', 'ciphertext', 'configuredProviders', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'version', 'salt', 'iv', 'ciphertext', 'configuredProviders', 'updatedAt'
+        ])
+        && isValidVault(request.resource.data);
+      allow update: if isOwner(userId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidVault(request.resource.data);
+    }
+
+    match /mcpTokens/{tokenId} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

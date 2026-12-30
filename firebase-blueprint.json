@@ -1,0 +1,504 @@
+{
+  "entities": {
+    "Card": {
+      "title": "Credit Card",
+      "description": "A user's credit card with reward multipliers, caps, welcome bonus tracking, and valuation settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the card owner (immutable).",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the credit card (e.g., Sapphire Preferred).",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "issuer": {
+          "type": "string",
+          "description": "Card issuer (e.g., Chase, Amex, Capital One).",
+          "maxLength": 60
+        },
+        "network": {
+          "type": "string",
+          "description": "Card network (Visa, Mastercard, Amex, Discover, etc.).",
+          "maxLength": 30
+        },
+        "last4": {
+          "type": "string",
+          "description": "Last four digits of the card number (optional).",
+          "pattern": "^[0-9]{0,4}$",
+          "maxLength": 4
+        },
+        "annualFee": {
+          "type": "number",
+          "description": "Annual fee in USD.",
+          "minimum": 0,
+          "maximum": 50000
+        },
+        "rewardCurrency": {
+          "type": "string",
+          "description": "Currency earned by the card (e.g., Chase Ultimate Rewards, Cash Back).",
+          "maxLength": 60
+        },
+        "pointValueCents": {
+          "type": "number",
+          "description": "Estimated value of one point or cent back in cents.",
+          "exclusiveMinimum": 0,
+          "maximum": 20
+        },
+        "pointsBalance": {
+          "type": "number",
+          "description": "Current rewards points or cash back balance.",
+          "minimum": 0,
+          "maximum": 100000000
+        },
+        "redemptionMode": {
+          "type": "string",
+          "description": "Active redemption mode.",
+          "enum": [
+            "auto_statement_credit",
+            "manual_cashback",
+            "travel_portal",
+            "transfer_partners",
+            "undecided"
+          ]
+        },
+        "multipliers": {
+          "type": "object",
+          "description": "Map of spending category keys to earning multipliers (max 20 entries)."
+        },
+        "monthlyCaps": {
+          "type": "object",
+          "description": "Optional per-category monthly spend caps in USD (max 10 entries)."
+        },
+        "welcomeBonus": {
+          "type": "object",
+          "description": "Optional welcome bonus progress object (max 6 keys)."
+        },
+        "transferPartners": {
+          "type": "array",
+          "description": "List of transfer partner names (max 25 entries)."
+        },
+        "notes": {
+          "type": "string",
+          "description": "User notes about the card.",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Firestore timestamp at creation (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Firestore timestamp at last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "issuer",
+        "network",
+        "last4",
+        "annualFee",
+        "rewardCurrency",
+        "pointValueCents",
+        "pointsBalance",
+        "redemptionMode",
+        "multipliers",
+        "monthlyCaps",
+        "welcomeBonus",
+        "transferPartners",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "A recorded card purchase with computed earned value and optimal-card comparison.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the transaction owner (immutable).",
+          "maxLength": 128
+        },
+        "cardId": {
+          "type": "string",
+          "description": "Document ID of the card used for the purchase.",
+          "maxLength": 100
+        },
+        "cardName": {
+          "type": "string",
+          "description": "Denormalized display name of the card used.",
+          "maxLength": 100
+        },
+        "merchant": {
+          "type": "string",
+          "description": "Merchant name.",
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "description": "Normalized spending category key.",
+          "maxLength": 50
+        },
+        "amount": {
+          "type": "number",
+          "description": "Purchase amount in USD.",
+          "minimum": -1000000,
+          "maximum": 1000000
+        },
+        "date": {
+          "type": "string",
+          "description": "Transaction date (YYYY-MM-DD).",
+          "maxLength": 20
+        },
+        "source": {
+          "type": "string",
+          "description": "Origin of the transaction.",
+          "enum": ["manual", "csv", "simplefin", "plaid"]
+        },
+        "externalId": {
+          "type": "string",
+          "description": "Optional deduplication ID from CSV or bank sync.",
+          "maxLength": 120
+        },
+        "earnedValueUsd": {
+          "type": "number",
+          "description": "Estimated reward value earned in USD on the card used."
+        },
+        "optimalCardId": {
+          "type": "string",
+          "description": "Document ID of the card that would have maximized reward value.",
+          "maxLength": 100
+        },
+        "optimalCardName": {
+          "type": "string",
+          "description": "Display name of the optimal card.",
+          "maxLength": 100
+        },
+        "optimalValueUsd": {
+          "type": "number",
+          "description": "Estimated reward value in USD on the optimal card."
+        },
+        "missedValueUsd": {
+          "type": "number",
+          "description": "Difference between optimal and earned reward value in USD."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Firestore timestamp at creation (immutable)."
+        }
+      },
+      "required": [
+        "ownerId",
+        "cardId",
+        "cardName",
+        "merchant",
+        "category",
+        "amount",
+        "date",
+        "source",
+        "externalId",
+        "earnedValueUsd",
+        "optimalCardId",
+        "optimalCardName",
+        "optimalValueUsd",
+        "missedValueUsd",
+        "createdAt"
+      ]
+    },
+    "Offer": {
+      "title": "Offer or Statement Credit",
+      "description": "A merchant offer or recurring statement credit attached to a card.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the offer owner (immutable).",
+          "maxLength": 128
+        },
+        "cardId": {
+          "type": "string",
+          "description": "Document ID of the associated card.",
+          "maxLength": 100
+        },
+        "cardName": {
+          "type": "string",
+          "description": "Denormalized display name of the associated card.",
+          "maxLength": 100
+        },
+        "kind": {
+          "type": "string",
+          "description": "Type of item.",
+          "enum": ["merchant_offer", "recurring_credit"]
+        },
+        "title": {
+          "type": "string",
+          "description": "Short offer or credit title.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "merchant": {
+          "type": "string",
+          "description": "Target merchant name, if merchant-specific.",
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "description": "Target spending category, if category-specific.",
+          "maxLength": 50
+        },
+        "rewardType": {
+          "type": "string",
+          "description": "Reward format.",
+          "enum": ["flat_credit", "percent_back", "bonus_points"]
+        },
+        "rewardAmount": {
+          "type": "number",
+          "description": "Value of the reward (USD, percent, or points depending on rewardType).",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "minSpend": {
+          "type": "number",
+          "description": "Minimum qualifying spend in USD.",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "maxReward": {
+          "type": "number",
+          "description": "Maximum reward cap in USD or points.",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "usedAmount": {
+          "type": "number",
+          "description": "Amount already used/redeemed in the current cycle.",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "cadence": {
+          "type": "string",
+          "description": "Renewal cadence.",
+          "enum": ["once", "monthly", "quarterly", "semiannual", "annual"]
+        },
+        "expiresAt": {
+          "type": "string",
+          "description": "Expiration date (YYYY-MM-DD).",
+          "maxLength": 25
+        },
+        "status": {
+          "type": "string",
+          "description": "Lifecycle status.",
+          "enum": ["active", "used", "expired"]
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Firestore timestamp at creation (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Firestore timestamp at last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "cardId",
+        "cardName",
+        "kind",
+        "title",
+        "merchant",
+        "category",
+        "rewardType",
+        "rewardAmount",
+        "minSpend",
+        "maxReward",
+        "usedAmount",
+        "cadence",
+        "expiresAt",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CoachingAction": {
+      "title": "Coaching Action",
+      "description": "User acknowledgement, completion, or dismissal state for a deterministic coaching rule.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner (immutable).",
+          "maxLength": 128
+        },
+        "ruleKey": {
+          "type": "string",
+          "description": "Stable identifier of the coaching recommendation rule.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "description": "User action state.",
+          "enum": ["completed", "dismissed", "snoozed"]
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional user note.",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Firestore timestamp at creation (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Firestore timestamp at last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "ruleKey",
+        "status",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Vault": {
+      "title": "Encrypted API Key Vault",
+      "description": "Client-side AES-256-GCM encrypted blob holding user-supplied bank and LLM API keys.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID (immutable).",
+          "maxLength": 128
+        },
+        "version": {
+          "type": "number",
+          "description": "Vault encryption envelope schema version (1).",
+          "enum": [1]
+        },
+        "salt": {
+          "type": "string",
+          "description": "Base64-encoded PBKDF2 salt.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "iv": {
+          "type": "string",
+          "description": "Base64-encoded AES-GCM initialization vector.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "ciphertext": {
+          "type": "string",
+          "description": "Base64-encoded AES-GCM ciphertext.",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "configuredProviders": {
+          "type": "array",
+          "description": "Non-secret list of provider names stored in the encrypted vault (max 10 entries)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Firestore timestamp at last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "version",
+        "salt",
+        "iv",
+        "ciphertext",
+        "configuredProviders",
+        "updatedAt"
+      ]
+    },
+    "McpToken": {
+      "title": "MCP Bearer Token",
+      "description": "Hashed personal access token metadata for authenticating external MCP clients (server Admin SDK only).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the token owner.",
+          "maxLength": 128
+        },
+        "label": {
+          "type": "string",
+          "description": "Human-readable token label (e.g., Claude Desktop).",
+          "maxLength": 100
+        },
+        "prefix": {
+          "type": "string",
+          "description": "Short non-secret token prefix for identification.",
+          "maxLength": 24
+        },
+        "tokenHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest of the bearer token (plaintext is never stored).",
+          "pattern": "^[a-f0-9]{64}$",
+          "maxLength": 64
+        },
+        "scopes": {
+          "type": "array",
+          "description": "Granted MCP tool scopes (e.g., read, write)."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp or Firestore Timestamp."
+        },
+        "lastUsedAt": {
+          "type": "string",
+          "description": "ISO 8601 timestamp when the token was last used."
+        },
+        "revoked": {
+          "type": "boolean",
+          "description": "Whether the token has been revoked."
+        }
+      },
+      "required": [
+        "ownerId",
+        "label",
+        "prefix",
+        "tokenHash",
+        "scopes",
+        "revoked"
+      ]
+    }
+  },
+  "firestore": {
+    "/cards/{cardId}": {
+      "schema": "Card",
+      "description": "User-owned credit cards and earning structures."
+    },
+    "/transactions/{txId}": {
+      "schema": "Transaction",
+      "description": "User-owned transactions with earned vs. optimal reward calculations."
+    },
+    "/offers/{offerId}": {
+      "schema": "Offer",
+      "description": "User-owned card offers and recurring statement credits."
+    },
+    "/coachingActions/{actionId}": {
+      "schema": "CoachingAction",
+      "description": "Per-user coaching recommendation action states."
+    },
+    "/vaults/{userId}": {
+      "schema": "Vault",
+      "description": "Per-user client-side encrypted API key vault keyed by Firebase Auth UID."
+    },
+    "/mcpTokens/{tokenId}": {
+      "schema": "McpToken",
+      "description": "Hashed MCP bearer tokens owned by a user (Admin SDK only)."
+    }
+  }
+}
