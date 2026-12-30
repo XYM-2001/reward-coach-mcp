@@ -448,10 +448,14 @@ describe('HTTP server and Streamable HTTP MCP E2E', () => {
     assert.equal(mockDb.store.offers.size, 2);
   });
 
-  it('sets Cache-Control: no-store on /api/health and /mcp', async () => {
+  it('sets Cache-Control: no-store on /api/health and /mcp and serves HEAD /', async () => {
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.headers.get('cache-control'), 'no-store');
     assert.equal(healthRes.status, 200);
+
+    const headRoot = await fetch(`${baseUrl}/`, { method: 'HEAD' });
+    assert.equal(headRoot.status, 200);
+    assert.equal(headRoot.headers.get('cache-control'), 'no-cache');
 
     const mcpRes = await fetch(`${baseUrl}/mcp`, {
       method: 'POST',
