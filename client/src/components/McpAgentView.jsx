@@ -3,7 +3,6 @@ import {
   Check,
   Copy,
   KeyRound,
-  PlugZap,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
@@ -16,7 +15,7 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
   const [tokens, setTokens] = useState([]);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [label, setLabel] = useState('Antigravity Desktop');
+  const [label, setLabel] = useState('Antigravity');
   const [scopeChoice, setScopeChoice] = useState('read');
   const [newToken, setNewToken] = useState(null);
   const [copiedKey, setCopiedKey] = useState('');
@@ -77,7 +76,7 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
       });
       setLabel('');
       await loadTokens();
-      onToast('Personal access token created. Copy it now — it will not be shown again.');
+      onToast('Access token created. Copy it now.');
     } catch (err) {
       onToast(err?.message || 'Could not generate access token.', 'error');
     } finally {
@@ -90,14 +89,14 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
     if (!id) return;
     try {
       await apiFetch(`/api/mcp-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      onToast(`Revoked token "${tokenRow.label || id}".`);
+      onToast(`Revoked "${tokenRow.label || id}".`);
       await loadTokens();
     } catch (err) {
       onToast(err?.message || 'Unable to revoke token.', 'error');
     }
   };
 
-  const snippetToken = newToken?.token || 'YOUR_MCP_ACCESS_TOKEN';
+  const snippetToken = newToken?.token || 'YOUR_ACCESS_TOKEN';
   const jsonSnippet = JSON.stringify(
     {
       mcpServers: {
@@ -114,28 +113,37 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
   );
 
   return (
-    <div className="stack" style={{ gap: 24 }}>
-      <div className="page-header">
-        <div>
-          <div className="page-eyebrow">Connected Assistants</div>
-          <h1 className="page-title">Agent &amp; MCP</h1>
-          <p className="page-subtitle">
-            Connect Antigravity, Claude, ChatGPT, or Gemini directly to your live personal wallet
-            advisor — using your existing assistant allowance at zero extra API cost.
+    <div className="stack" style={{ gap: 18 }}>
+      <div className="step-strip">
+        <div className="step-strip-item">
+          <span className="step-num">1</span>
+          <div className="step-title">Add cards &amp; spending</div>
+          <p className="step-desc">
+            Add your cards in Cards, and optionally import a CSV or link a bank.
           </p>
         </div>
-        <span className="badge badge-emerald">
-          <PlugZap size={12} aria-hidden="true" />
-          Live Agent Endpoint
-        </span>
+        <div className="step-strip-item">
+          <span className="step-num">2</span>
+          <div className="step-title">Create an access token</div>
+          <p className="step-desc">
+            Choose Read-only for advice, or Read + Write to let your assistant log purchases.
+          </p>
+        </div>
+        <div className="step-strip-item">
+          <span className="step-num">3</span>
+          <div className="step-title">Paste into your assistant</div>
+          <p className="step-desc">
+            Add the JSON snippet to Antigravity, Claude, or ChatGPT, then ask which card to use.
+          </p>
+        </div>
       </div>
 
       <section className="panel">
         <div className="row-between">
           <div>
-            <h2 className="panel-title">Your Endpoint URL</h2>
+            <h2 className="panel-title">Personal assistant link</h2>
             <p className="panel-desc">
-              Streamable HTTP MCP endpoint supporting 8 wallet, audit, offer, and coaching tools.
+              Uses your existing Antigravity or assistant allowance with no extra API fees.
             </p>
           </div>
           <button
@@ -150,41 +158,21 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
         <pre className="code-block" style={{ marginTop: 12 }}>
           {mcpEndpoint}
         </pre>
-
-        <div className="two-col-grid" style={{ marginTop: 16 }}>
-          <div className="panel-subtle stack-sm">
-            <strong>Antigravity (Zero extra API cost)</strong>
-            <p className="small secondary">
-              Pair with your existing Antigravity Helium or Flash models so asking &ldquo;which card
-              at Costco?&rdquo; never incurs separate LLM billing.
-            </p>
-          </div>
-          <div className="panel-subtle stack-sm">
-            <strong>Claude, ChatGPT &amp; Gemini Clients</strong>
-            <p className="small secondary">
-              Paste the JSON snippet below into any remote MCP-compatible assistant. Choose
-              Read-only for pure advice or Read + Write to let your agent log purchases and offers.
-            </p>
-          </div>
-        </div>
       </section>
 
       <div className="split-grid">
         <section className="panel">
-          <div className="panel-header">
+          <div className="panel-header panel-header-top">
             <div>
-              <h2 className="panel-title">Generate Personal Access Token</h2>
-              <p className="panel-desc">
-                Tokens are cryptographically hashed on the server and displayed only once at
-                creation.
-              </p>
+              <h2 className="panel-title">Create access token</h2>
+              <p className="panel-desc">Stored hashed on the server and shown only once.</p>
             </div>
           </div>
 
           <form className="stack" onSubmit={handleGenerate}>
             <div className="field">
               <label htmlFor={labelId} className="field-label">
-                Token Label
+                Label
               </label>
               <input
                 id={labelId}
@@ -193,13 +181,13 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
                 required
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
-                placeholder="e.g., Antigravity Laptop"
+                placeholder="e.g., Antigravity Desktop"
               />
             </div>
 
             <div className="field">
               <label htmlFor={scopeId} className="field-label">
-                Permissions
+                Access level
               </label>
               <select
                 id={scopeId}
@@ -207,52 +195,50 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
                 value={scopeChoice}
                 onChange={(e) => setScopeChoice(e.target.value)}
               >
-                <option value="read">Read-only (recommend, audit, coach, list offers)</option>
-                <option value="write">Read + Write (also log purchases &amp; add offers)</option>
+                <option value="read">Read-only (recommendations, audit, perks)</option>
+                <option value="write">Read + Write (also log purchases &amp; perks)</option>
               </select>
             </div>
 
             <button type="submit" className="btn btn-primary" disabled={creating}>
-              <KeyRound size={15} aria-hidden="true" />
+              <KeyRound size={14} aria-hidden="true" />
               <span>
                 {!user
-                  ? 'Sign in to Generate Token'
+                  ? 'Sign in to create token'
                   : creating
-                    ? 'Generating...'
-                    : 'Generate Access Token'}
+                    ? 'Creating...'
+                    : 'Generate token'}
               </span>
             </button>
           </form>
 
           {newToken?.token && (
-            <div className="secret-reveal-box" style={{ marginTop: 18 }} role="alert">
-              <div className="row" style={{ gap: 8 }}>
-                <ShieldAlert size={16} style={{ color: 'var(--brand-accent-ink)' }} aria-hidden="true" />
-                <strong className="small" style={{ color: 'var(--brand-accent-ink)' }}>
-                  Copy now — this plaintext token will never be shown again
-                </strong>
+            <div className="secret-reveal-box" style={{ marginTop: 16 }} role="alert">
+              <div className="row" style={{ gap: 7 }}>
+                <ShieldAlert size={15} style={{ color: 'var(--status-warn)', flexShrink: 0 }} aria-hidden="true" />
+                <strong className="small warn">Copy now — this token won&apos;t be shown again</strong>
               </div>
               <pre className="code-block" style={{ fontSize: 11.5 }}>
                 {newToken.token}
               </pre>
               <button
                 type="button"
-                className="btn btn-accent btn-sm"
+                className="btn btn-secondary btn-sm"
                 style={{ alignSelf: 'flex-start' }}
                 onClick={() => copyText(newToken.token, 'token')}
               >
                 {copiedKey === 'token' ? <Check size={14} /> : <Copy size={14} />}
-                <span>{copiedKey === 'token' ? 'Token Copied' : 'Copy Access Token'}</span>
+                <span>{copiedKey === 'token' ? 'Copied' : 'Copy token'}</span>
               </button>
             </div>
           )}
         </section>
 
         <section className="panel">
-          <div className="panel-header">
+          <div className="panel-header panel-header-top">
             <div>
-              <h2 className="panel-title">Ready-to-Paste Client Config</h2>
-              <p className="panel-desc">Drop into your MCP client configuration file.</p>
+              <h2 className="panel-title">Client config JSON</h2>
+              <p className="panel-desc">Paste into your assistant&apos;s remote MCP settings.</p>
             </div>
             <button
               type="button"
@@ -270,22 +256,22 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
       <section className="panel">
         <div className="panel-header">
           <div>
-            <h2 className="panel-title">Active Tokens</h2>
-            <p className="panel-desc">Revoke any token immediately to cut off assistant access.</p>
+            <h2 className="panel-title">Active tokens</h2>
+            <p className="panel-desc">Revoke any token immediately to disconnect an assistant.</p>
           </div>
         </div>
 
         {!user ? (
           <div className="empty-state">
-            <h3>Sign in to manage personal access tokens</h3>
-            <p className="small">Tokens are scoped strictly to your private account.</p>
+            <h3>Sign in to manage tokens</h3>
+            <p className="small">Each token only accesses your own private account.</p>
           </div>
         ) : loading ? (
           <p className="small muted">Loading tokens...</p>
         ) : tokens.length === 0 ? (
           <div className="empty-state">
-            <h3>No active MCP tokens</h3>
-            <p className="small">Generate a token above to connect your favorite AI assistant.</p>
+            <h3>No active tokens</h3>
+            <p className="small">Create a token above to connect your assistant.</p>
           </div>
         ) : (
           <div className="table-wrap">
@@ -294,9 +280,9 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
                 <tr>
                   <th>Label</th>
                   <th>Prefix</th>
-                  <th>Scopes</th>
+                  <th>Access</th>
                   <th>Created</th>
-                  <th>Last Used</th>
+                  <th>Last used</th>
                   <th className="text-right">Action</th>
                 </tr>
               </thead>
@@ -306,22 +292,22 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
                   const scopes = Array.isArray(t.scopes) ? t.scopes : ['read'];
                   return (
                     <tr key={id}>
-                      <td style={{ fontWeight: 600 }}>{t.label || 'Unnamed token'}</td>
+                      <td style={{ fontWeight: 500 }}>{t.label || 'Unnamed token'}</td>
                       <td className="mono small">{t.prefix || 'rc_...'}</td>
                       <td>
                         <div className="row" style={{ gap: 4 }}>
                           {scopes.map((sc) => (
                             <span
                               key={sc}
-                              className={`badge ${sc === 'write' ? 'badge-gold' : 'badge-neutral'}`}
+                              className={`badge ${sc === 'write' ? 'badge-warn' : 'badge-neutral'}`}
                             >
                               {sc}
                             </span>
                           ))}
                         </div>
                       </td>
-                      <td className="small muted">{formatShortDate(t.createdAt)}</td>
-                      <td className="small muted">
+                      <td className="small muted num">{formatShortDate(t.createdAt)}</td>
+                      <td className="small muted num">
                         {t.lastUsedAt ? formatShortDate(t.lastUsedAt) : 'Never'}
                       </td>
                       <td className="text-right">

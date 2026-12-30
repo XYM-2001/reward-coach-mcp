@@ -14,24 +14,23 @@ import {
 } from 'lucide-react';
 
 export const NAV_ITEMS = [
-  { id: 'coach', label: 'Quick Ask & Coach', shortLabel: 'Coach', icon: Compass },
-  { id: 'wallet', label: 'My Wallet', shortLabel: 'Wallet', icon: CreditCard },
-  { id: 'audit', label: 'Behavior & Audit', shortLabel: 'Audit', icon: BarChart3 },
-  { id: 'offers', label: 'Offers & Credits', shortLabel: 'Offers', icon: Tag },
-  { id: 'vault', label: 'Vault & Bank Sync', shortLabel: 'Vault', icon: Lock },
-  { id: 'mcp', label: 'Agent & MCP', shortLabel: 'MCP', icon: PlugZap },
+  { id: 'coach', label: 'Home', shortLabel: 'Home', icon: Compass },
+  { id: 'wallet', label: 'Cards', shortLabel: 'Cards', icon: CreditCard },
+  { id: 'audit', label: 'Spending', shortLabel: 'Spending', icon: BarChart3 },
+  { id: 'offers', label: 'Perks', shortLabel: 'Perks', icon: Tag },
+  { id: 'connect', label: 'Connect', shortLabel: 'Connect', icon: PlugZap },
 ];
 
 export default function SidebarNav({
   activeView,
   onSelectView,
+  onOpenVault,
   mobileMenuOpen,
   setMobileMenuOpen,
   user,
   vaultUnlocked,
   vaultExists,
   cardCount,
-  actionCount,
   offerCount,
   onSignIn,
   onSignOut,
@@ -47,7 +46,6 @@ export default function SidebarNav({
   }, [mobileMenuOpen, setMobileMenuOpen]);
 
   const getBadge = (id) => {
-    if (id === 'coach' && actionCount > 0) return actionCount;
     if (id === 'wallet' && cardCount > 0) return cardCount;
     if (id === 'offers' && offerCount > 0) return offerCount;
     return null;
@@ -58,20 +56,18 @@ export default function SidebarNav({
     setMobileMenuOpen(false);
   };
 
-  const mobileTabs = NAV_ITEMS;
+  const handleVaultClick = () => {
+    if (onOpenVault) onOpenVault();
+    else onSelectView('connect');
+    setMobileMenuOpen(false);
+  };
 
   return (
     <>
       <header className="mobile-topbar">
-        <div className="row" style={{ gap: 10, flexWrap: 'nowrap' }}>
-          <div className="brand-monogram" style={{ width: 32, height: 32, fontSize: 18 }}>
-            R
-          </div>
-          <div>
-            <div className="brand-title" style={{ fontSize: 20 }}>
-              RewardCoach
-            </div>
-          </div>
+        <div className="row" style={{ gap: 9, flexWrap: 'nowrap' }}>
+          <div className="brand-mark" aria-hidden="true">R</div>
+          <div className="brand-title">RewardCoach</div>
         </div>
         <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
           {!user && (
@@ -86,7 +82,7 @@ export default function SidebarNav({
           )}
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
+            className="btn btn-ghost btn-icon"
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
             aria-expanded={mobileMenuOpen}
@@ -104,16 +100,11 @@ export default function SidebarNav({
 
       <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`} aria-label="Primary navigation">
         <div className="brand-header">
-          <div className="brand-monogram" aria-hidden="true">
-            R
-          </div>
-          <div style={{ minWidth: 0 }}>
-            <div className="brand-title">RewardCoach</div>
-            <div className="brand-subtitle">Private Card Desk</div>
-          </div>
+          <div className="brand-mark" aria-hidden="true">R</div>
+          <div className="brand-title">RewardCoach</div>
           <button
             type="button"
-            className="btn btn-ghost btn-sm mobile-drawer-close"
+            className="btn btn-ghost btn-icon mobile-drawer-close"
             onClick={() => setMobileMenuOpen(false)}
             aria-label="Close navigation menu"
           >
@@ -121,7 +112,6 @@ export default function SidebarNav({
           </button>
         </div>
 
-        <div className="nav-section-label">Workspace</div>
         <nav className="nav-list">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -135,7 +125,7 @@ export default function SidebarNav({
                 onClick={() => handleNavClick(item.id)}
                 aria-current={isActive ? 'page' : undefined}
               >
-                <Icon size={17} strokeWidth={1.85} aria-hidden="true" />
+                <Icon size={17} strokeWidth={1.8} aria-hidden="true" />
                 <span>{item.label}</span>
                 {badge !== null && <span className="nav-badge">{badge}</span>}
               </button>
@@ -147,18 +137,18 @@ export default function SidebarNav({
           <button
             type="button"
             className={`vault-chip ${vaultUnlocked ? 'unlocked' : ''}`}
-            onClick={() => handleNavClick('vault')}
+            onClick={handleVaultClick}
           >
             {vaultUnlocked ? (
-              <Unlock size={15} aria-hidden="true" />
+              <Unlock size={14} aria-hidden="true" />
             ) : (
-              <Lock size={15} aria-hidden="true" />
+              <Lock size={14} aria-hidden="true" />
             )}
             <span>
               {vaultUnlocked
-                ? 'Vault unlocked (session)'
+                ? 'Vault unlocked'
                 : vaultExists
-                  ? 'Vault locked — click to unlock'
+                  ? 'Vault locked'
                   : 'Vault not set up'}
             </span>
           </button>
@@ -173,12 +163,12 @@ export default function SidebarNav({
                 )}
               </div>
               <div className="account-meta">
-                <div className="account-name">{user.displayName || 'Private Account'}</div>
+                <div className="account-name">{user.displayName || 'Account'}</div>
                 <div className="account-email">{user.email || ''}</div>
               </div>
               <button
                 type="button"
-                className="btn btn-ghost btn-sm"
+                className="btn btn-ghost btn-icon"
                 onClick={onSignOut}
                 aria-label="Sign out"
                 title="Sign out"
@@ -195,14 +185,14 @@ export default function SidebarNav({
               disabled={authLoading}
             >
               <LogIn size={15} aria-hidden="true" />
-              <span>{authLoading ? 'Opening sign-in...' : 'Sign in with Google'}</span>
+              <span>{authLoading ? 'Opening...' : 'Sign in with Google'}</span>
             </button>
           )}
         </div>
       </aside>
 
       <nav className="mobile-bottom-nav" aria-label="Quick navigation">
-        {mobileTabs.map((item) => {
+        {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activeView === item.id;
           return (
@@ -213,7 +203,7 @@ export default function SidebarNav({
               onClick={() => handleNavClick(item.id)}
               aria-current={isActive ? 'page' : undefined}
             >
-              <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
+              <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
               <span>{item.shortLabel}</span>
             </button>
           );

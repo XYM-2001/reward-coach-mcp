@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
   CheckCircle2,
-  Clock,
   Plus,
   RotateCcw,
   Trash2,
@@ -30,6 +29,14 @@ function buildEmptyOffer(cards, kind = 'recurring_credit') {
     cadence: kind === 'recurring_credit' ? 'monthly' : 'once',
     expiresAt: '',
   };
+}
+
+function formatCadenceShort(cadence) {
+  if (cadence === 'monthly') return '/ mo';
+  if (cadence === 'quarterly') return '/ qtr';
+  if (cadence === 'semiannual') return '/ 6 mo';
+  if (cadence === 'annual') return '/ yr';
+  return '';
 }
 
 export default function OffersCreditsView({
@@ -81,10 +88,7 @@ export default function OffersCreditsView({
     try {
       const card = cards.find((c) => c.id === form.cardId) || cards[0];
       const rewardAmount = Math.min(100000, Math.max(0, Number(form.rewardAmount) || 0));
-      const maxReward = Math.min(
-        100000,
-        Math.max(0, Number(form.maxReward) || rewardAmount)
-      );
+      const maxReward = Math.min(100000, Math.max(0, Number(form.maxReward) || rewardAmount));
       const ok = await onSaveOffer({
         cardId: clampStr(form.cardId || card?.id || '', 100),
         cardName: clampStr(card?.name || 'Card', 100),
@@ -107,55 +111,57 @@ export default function OffersCreditsView({
     }
   };
 
-  const renderRewardText = (offer) => {
+  const renderValue = (offer) => {
     if (offer.rewardType === 'percent_back') {
-      return `${offer.rewardAmount}% back${offer.maxReward ? ` (up to ${formatCurrency(offer.maxReward, { decimals: 0 })})` : ''}`;
+      return `${offer.rewardAmount}% back`;
     }
     if (offer.rewardType === 'bonus_points') {
       return `+${Number(offer.rewardAmount).toLocaleString()} pts`;
     }
-    return `${formatCurrency(offer.rewardAmount, { decimals: 0 })} credit`;
+    const amt = formatCurrency(offer.rewardAmount, { decimals: 0 });
+    const suffix = formatCadenceShort(offer.cadence);
+    return suffix ? `${amt} ${suffix}` : `${amt} back`;
   };
 
   return (
-    <div className="stack" style={{ gap: 24 }}>
+    <div className="stack" style={{ gap: 22 }}>
       <div className="page-header">
         <div>
-          <div className="page-eyebrow">Perks &amp; Enrollment</div>
-          <h1 className="page-title">Offers &amp; Credits</h1>
+          <h1 className="page-title">Perks</h1>
           <p className="page-subtitle">
-            Never let monthly statement credits or targeted merchant offers expire unused. Active
-            entries automatically factor into Quick Ask recommendations.
+            Track recurring statement credits and merchant offers before they expire.
           </p>
         </div>
         <button type="button" className="btn btn-primary" onClick={openAddModal}>
-          <Plus size={16} aria-hidden="true" />
-          <span>Add Offer / Credit</span>
+          <Plus size={15} aria-hidden="true" />
+          <span>Add perk</span>
         </button>
       </div>
 
-      <div className="kpi-strip kpi-strip-3">
-        <div className="kpi-card">
-          <div className="kpi-label">Active Recurring Credits</div>
-          <div className="kpi-value sage">{formatCurrency(activeCreditsValue, { decimals: 0 })}</div>
-          <div className="kpi-note">{recurring.filter((o) => o.status === 'active').length} remaining this cycle</div>
+      <div className="metric-strip metric-strip-3">
+        <div className="metric-cell">
+          <div className="metric-cell-label">Unused credits</div>
+          <div className="metric-cell-value positive">{formatCurrency(activeCreditsValue, { decimals: 0 })}</div>
+          <div className="metric-cell-note num">
+            {recurring.filter((o) => o.status === 'active').length} active this cycle
+          </div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Active Merchant Offers</div>
-          <div className="kpi-value">{activeOffersCount}</div>
-          <div className="kpi-note">Boosts Quick Ask ranking</div>
+        <div className="metric-cell">
+          <div className="metric-cell-label">Active offers</div>
+          <div className="metric-cell-value">{activeOffersCount}</div>
+          <div className="metric-cell-note">Factored into card picks</div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Expiring Within 14 Days</div>
-          <div className={`kpi-value ${expiringSoonCount > 0 ? 'crimson' : 'sage'}`}>
+        <div className="metric-cell">
+          <div className="metric-cell-label">Expiring soon</div>
+          <div className={`metric-cell-value ${expiringSoonCount > 0 ? 'danger' : 'positive'}`}>
             {expiringSoonCount}
           </div>
-          <div className="kpi-note">{expiringSoonCount > 0 ? 'Use soon to capture value' : 'No urgent expiries'}</div>
+          <div className="metric-cell-note">Within 14 days</div>
         </div>
       </div>
 
       <div className="row-between">
-        <div className="tab-bar" role="tablist" aria-label="Offer categories">
+        <div className="tab-bar" role="tablist" aria-label="Perk categories">
           <button
             type="button"
             role="tab"
@@ -163,7 +169,7 @@ export default function OffersCreditsView({
             className={`tab-btn ${activeTab === 'recurring_credit' ? 'active' : ''}`}
             onClick={() => setActiveTab('recurring_credit')}
           >
-            Recurring Statement Credits ({recurring.length})
+            Credits ({recurring.length})
           </button>
           <button
             type="button"
@@ -172,20 +178,16 @@ export default function OffersCreditsView({
             className={`tab-btn ${activeTab === 'merchant_offer' ? 'active' : ''}`}
             onClick={() => setActiveTab('merchant_offer')}
           >
-            Merchant Offers ({merchantOffers.length})
+            Offers ({merchantOffers.length})
           </button>
         </div>
       </div>
 
       {items.length === 0 ? (
         <div className="empty-state">
-          <h3>
-            {activeTab === 'recurring_credit'
-              ? 'No recurring statement credits yet'
-              : 'No targeted merchant offers yet'}
-          </h3>
+          <h3>{activeTab === 'recurring_credit' ? 'No credits yet' : 'No offers yet'}</h3>
           <p className="small">
-            Add perks manually or auto-seed built-in credits when adding cards in My Wallet.
+            Add perks manually or include built-in credits when adding a card.
           </p>
         </div>
       ) : (
@@ -195,51 +197,41 @@ export default function OffersCreditsView({
             const isUsed = offer.status === 'used';
             const isExpiring = !isUsed && dLeft !== null && dLeft >= 0 && dLeft <= 14;
             const isExpired = !isUsed && dLeft !== null && dLeft < 0;
+            const metaParts = [
+              offer.merchant,
+              offer.category ? categoryLabel(offer.category, categories) : '',
+              offer.minSpend > 0 ? `Min ${formatCurrency(offer.minSpend, { decimals: 0 })}` : '',
+              offer.rewardType === 'percent_back' && offer.maxReward
+                ? `Up to ${formatCurrency(offer.maxReward, { decimals: 0 })}`
+                : '',
+            ].filter(Boolean);
 
             return (
               <article key={offer.id} className={`offer-card ${isUsed ? 'used' : ''}`}>
                 <div className="row-between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
                   <div style={{ minWidth: 0 }}>
-                    <div className="card-issuer-tag">
-                      {offer.cardName || 'Card'} · {offer.cadence}
-                    </div>
-                    <h3 className="serif" style={{ fontSize: 22, color: 'var(--brand-primary)', marginTop: 2 }}>
-                      {offer.title}
-                    </h3>
+                    <div className="small muted">{offer.cardName || 'Card'}</div>
+                    <h3 className="offer-title" style={{ marginTop: 2 }}>{offer.title}</h3>
                   </div>
-                  <span className="badge badge-gold mono badge-nowrap">{renderRewardText(offer)}</span>
+                  <span className="offer-value">{renderValue(offer)}</span>
                 </div>
 
-                <div className="row" style={{ gap: 6 }}>
-                  {offer.merchant && <span className="badge badge-neutral">{offer.merchant}</span>}
-                  {offer.category && (
-                    <span className="badge badge-neutral">
-                      {categoryLabel(offer.category, categories)}
-                    </span>
-                  )}
-                  {offer.minSpend > 0 && (
-                    <span className="badge badge-neutral mono">
-                      Min {formatCurrency(offer.minSpend, { decimals: 0 })}
-                    </span>
-                  )}
-                  {isUsed && (
-                    <span className="badge badge-sage">
-                      <CheckCircle2 size={11} aria-hidden="true" /> Used
-                    </span>
-                  )}
+                <div className="row" style={{ gap: 8 }}>
+                  <span className="small secondary">{metaParts.join(' · ')}</span>
+                  {isUsed && <span className="badge badge-positive">Used</span>}
                   {isExpiring && (
-                    <span className="badge badge-crimson">
-                      <Clock size={11} aria-hidden="true" /> {dLeft === 0 ? 'Ends today' : `${dLeft}d left`}
+                    <span className="badge badge-danger num">
+                      {dLeft === 0 ? 'Ends today' : `${dLeft}d left`}
                     </span>
                   )}
-                  {isExpired && <span className="badge badge-crimson">Expired</span>}
+                  {isExpired && <span className="badge badge-danger">Expired</span>}
                 </div>
 
-                <div className="row-between" style={{ marginTop: 4 }}>
-                  <span className="small muted">
-                    {offer.expiresAt ? `Expires ${formatShortDate(offer.expiresAt)}` : 'No expiry set'}
+                <div className="row-between" style={{ paddingTop: 6, borderTop: '1px solid var(--border-hairline)', marginTop: 'auto' }}>
+                  <span className="small muted num">
+                    {offer.expiresAt ? `Expires ${formatShortDate(offer.expiresAt)}` : 'No expiry'}
                   </span>
-                  <div className="row" style={{ gap: 6 }}>
+                  <div className="row" style={{ gap: 4 }}>
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
@@ -251,13 +243,13 @@ export default function OffersCreditsView({
                         </>
                       ) : (
                         <>
-                          <CheckCircle2 size={13} aria-hidden="true" /> Mark Used
+                          <CheckCircle2 size={13} aria-hidden="true" /> Mark used
                         </>
                       )}
                     </button>
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm"
+                      className="btn btn-ghost btn-icon"
                       onClick={() => onDeleteOffer(offer)}
                       aria-label={`Delete ${offer.title}`}
                     >
@@ -274,8 +266,8 @@ export default function OffersCreditsView({
       <Modal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
-        title="Add Offer or Statement Credit"
-        subtitle="Track monthly card credits or targeted bank portal offers."
+        title="Add perk"
+        subtitle="Track a recurring statement credit or merchant offer."
         footer={
           <>
             <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)}>
@@ -287,15 +279,15 @@ export default function OffersCreditsView({
               className="btn btn-primary"
               disabled={saving || !form.title.trim() || !cards.length}
             >
-              {saving ? 'Saving...' : 'Save Entry'}
+              {saving ? 'Saving...' : 'Save perk'}
             </button>
           </>
         }
       >
         <form id="offer-form" className="stack" onSubmit={handleSubmit}>
           {!cards.length && (
-            <div className="inline-warning">
-              Add a card in My Wallet first to attach offers or statement credits to a card.
+            <div className="inline-notice inline-notice-warn">
+              Add a card in Cards first so this perk can be linked to it.
             </div>
           )}
           <div className="form-grid-2">
@@ -315,8 +307,8 @@ export default function OffersCreditsView({
                   }))
                 }
               >
-                <option value="recurring_credit">Recurring Statement Credit</option>
-                <option value="merchant_offer">Merchant Offer</option>
+                <option value="recurring_credit">Recurring credit</option>
+                <option value="merchant_offer">Merchant offer</option>
               </select>
             </div>
             <div className="field">
@@ -331,7 +323,7 @@ export default function OffersCreditsView({
                 onChange={(e) => setForm((p) => ({ ...p, cardId: e.target.value }))}
               >
                 {cards.length === 0 ? (
-                  <option value="">No cards in wallet</option>
+                  <option value="">No cards added</option>
                 ) : (
                   cards.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -369,7 +361,7 @@ export default function OffersCreditsView({
                 maxLength={120}
                 value={form.merchant}
                 onChange={(e) => setForm((p) => ({ ...p, merchant: e.target.value }))}
-                placeholder="e.g., Shake Shack, Uber"
+                placeholder="e.g., Uber, Shake Shack"
               />
             </div>
             <div className="field">
@@ -394,7 +386,7 @@ export default function OffersCreditsView({
           <div className="form-grid-3">
             <div className="field">
               <label htmlFor="off-rtype" className="field-label">
-                Reward Format
+                Reward format
               </label>
               <select
                 id="off-rtype"
@@ -402,18 +394,18 @@ export default function OffersCreditsView({
                 value={form.rewardType}
                 onChange={(e) => setForm((p) => ({ ...p, rewardType: e.target.value }))}
               >
-                <option value="flat_credit">Flat $ Credit</option>
-                <option value="percent_back">% Back</option>
-                <option value="bonus_points">Bonus Points</option>
+                <option value="flat_credit">Flat $ credit</option>
+                <option value="percent_back">% back</option>
+                <option value="bonus_points">Bonus points</option>
               </select>
             </div>
             <div className="field">
               <label htmlFor="off-ramt" className="field-label">
-                Reward Amount
+                Amount
               </label>
               <input
                 id="off-ramt"
-                className="input mono"
+                className="input num"
                 type="number"
                 min="0"
                 step="0.5"
@@ -423,11 +415,11 @@ export default function OffersCreditsView({
             </div>
             <div className="field">
               <label htmlFor="off-min" className="field-label">
-                Min Spend ($)
+                Min spend ($)
               </label>
               <input
                 id="off-min"
-                className="input mono"
+                className="input num"
                 type="number"
                 min="0"
                 value={form.minSpend}
@@ -456,7 +448,7 @@ export default function OffersCreditsView({
             </div>
             <div className="field">
               <label htmlFor="off-exp" className="field-label">
-                Expiration Date
+                Expiration date
               </label>
               <input
                 id="off-exp"

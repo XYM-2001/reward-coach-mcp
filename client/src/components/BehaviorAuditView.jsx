@@ -1,12 +1,13 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   FileSpreadsheet,
   Plus,
+  Search,
   Trash2,
   Upload,
 } from 'lucide-react';
 import {
+  Modal,
   categoryLabel,
   clampStr,
   formatCurrency,
@@ -31,9 +32,13 @@ export default function BehaviorAuditView({
   const dateId = useId();
   const csvCardId = useId();
   const csvPasteId = useId();
+  const filterId = useId();
   const fileInputRef = useRef(null);
 
   const todayStr = new Date().toISOString().slice(0, 10);
+  const [logModalOpen, setLogModalOpen] = useState(false);
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
+
   const [merchant, setMerchant] = useState('');
   const [amount, setAmount] = useState('');
   const [cardId, setCardId] = useState(cards[0]?.id || '');
@@ -45,6 +50,9 @@ export default function BehaviorAuditView({
   const [csvSelectedCardId, setCsvSelectedCardId] = useState(cards[0]?.id || '');
   const [dragging, setDragging] = useState(false);
   const [importing, setImporting] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [ledgerFilter, setLedgerFilter] = useState('all');
 
   const activeCardId = cards.some((c) => c.id === cardId) ? cardId : cards[0]?.id || '';
   const activeCsvCardId = cards.some((c) => c.id === csvSelectedCardId)
@@ -67,6 +75,19 @@ export default function BehaviorAuditView({
       ),
     [audit.auditedTransactions]
   );
+
+  const filteredTransactions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sortedTransactions.filter((tx) => {
+      if (ledgerFilter === 'missed' && Number(tx.missedValueUsd || 0) <= 0.05) return false;
+      if (!q) return true;
+      return (
+        String(tx.merchant || '').toLowerCase().includes(q) ||
+        String(tx.cardName || '').toLowerCase().includes(q) ||
+        categoryLabel(tx.category, categories).toLowerCase().includes(q)
+      );
+    });
+  }, [sortedTransactions, searchQuery, ledgerFilter, categories]);
 
   const maxCategorySpend = Math.max(
     1,
@@ -95,6 +116,7 @@ export default function BehaviorAuditView({
         setMerchant('');
         setAmount('');
         setCategoryOverride('');
+        setLogModalOpen(false);
       }
     } finally {
       setLogging(false);
@@ -123,7 +145,10 @@ export default function BehaviorAuditView({
         externalId: clampStr(row.externalId || `csv-${row.date}-${idx}`, 120),
       }));
       const ok = await onImportTransactions(batch);
-      if (ok) setCsvText('');
+      if (ok) {
+        setCsvText('');
+        setCsvModalOpen(false);
+      }
     } finally {
       setImporting(false);
     }
@@ -131,70 +156,76 @@ export default function BehaviorAuditView({
 
   const totalSpent = audit.totalSpentUsd || 0;
   const totalEarned = audit.totalEarnedUsd || 0;
-  const totalOptimal = audit.totalOptimalUsd || 0;
   const totalMissed = audit.totalMissedUsd || 0;
   const annualizedLeak = audit.annualizedMissedUsd || 0;
 
   return (
-    <div className="stack" style={{ gap: 24 }}>
+    <div className="stack" style={{ gap: 22 }}>
       <div className="page-header">
         <div>
-          <div className="page-eyebrow">Spending Intelligence</div>
-          <h1 className="page-title">Behavior &amp; Audit</h1>
+          <h1 className="page-title">Spending</h1>
           <p className="page-subtitle">
-            Compare every swipe against your optimal card, uncover habitual leaks, and import bank
-            statements via CSV without sharing credentials.
+            See where you spend and how much extra value your wallet could earn.
           </p>
+        </div>
+        <div className="row">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setCsvModalOpen(true)}
+          >
+            <Upload size={15} aria-hidden="true" />
+            <span>Import CSV</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setLogModalOpen(true)}
+          >
+            <Plus size={15} aria-hidden="true" />
+            <span>Log purchase</span>
+          </button>
         </div>
       </div>
 
-      <div className="kpi-strip">
-        <div className="kpi-card">
-          <div className="kpi-label">Total Spent</div>
-          <div className="kpi-value">{formatCurrency(totalSpent, { decimals: 0 })}</div>
-          <div className="kpi-note">{(audit.auditedTransactions || []).length} transactions</div>
+      <div className="metric-strip metric-strip-4">
+        <div className="metric-cell">
+          <div className="metric-cell-label">Total spent</div>
+          <div className="metric-cell-value">{formatCurrency(totalSpent, { decimals: 0 })}</div>
+          <div className="metric-cell-note num">{sortedTransactions.length} purchases</div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Rewards Earned</div>
-          <div className="kpi-value sage">{formatCurrency(totalEarned)}</div>
-          <div className="kpi-note">
+        <div className="metric-cell">
+          <div className="metric-cell-label">Rewards earned</div>
+          <div className="metric-cell-value positive">{formatCurrency(totalEarned)}</div>
+          <div className="metric-cell-note num">
             {totalSpent > 0 ? formatPct((totalEarned / totalSpent) * 100) : '0.0%'} avg return
           </div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Optimal Possible</div>
-          <div className="kpi-value">{formatCurrency(totalOptimal)}</div>
-          <div className="kpi-note">Best card per swipe</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Missed Value</div>
-          <div className={`kpi-value ${totalMissed > 0 ? 'crimson' : 'sage'}`}>
+        <div className="metric-cell">
+          <div className="metric-cell-label">Missed value</div>
+          <div className={`metric-cell-value ${totalMissed > 0 ? 'danger' : 'positive'}`}>
             {formatCurrency(totalMissed)}
           </div>
-          <div className="kpi-note">Left on the table</div>
+          <div className="metric-cell-note">Left on the table</div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Annualized Leak</div>
-          <div className={`kpi-value ${annualizedLeak > 0 ? 'crimson' : 'sage'}`}>
+        <div className="metric-cell">
+          <div className="metric-cell-label">Est. yearly gap</div>
+          <div className={`metric-cell-value ${annualizedLeak > 0 ? 'danger' : 'positive'}`}>
             {formatCurrency(annualizedLeak, { decimals: 0 })}
           </div>
-          <div className="kpi-note">Projected 12-month loss</div>
+          <div className="metric-cell-note">Projected 12 months</div>
         </div>
       </div>
 
-      {/* Spending Profile */}
       <div className="two-col-grid">
         <section className="panel">
           <div className="panel-header">
-            <div>
-              <h2 className="panel-title">Top Categories</h2>
-              <p className="panel-desc">Learned distribution of your tracked purchases.</p>
-            </div>
+            <h2 className="panel-title">Top categories</h2>
           </div>
           {!audit.topCategories || audit.topCategories.length === 0 ? (
-            <p className="small muted">Log or import transactions to build your profile.</p>
+            <p className="small muted">Log or import transactions to see your spending mix.</p>
           ) : (
-            <div className="stack">
+            <div className="stack-sm" style={{ gap: 12 }}>
               {audit.topCategories.slice(0, 6).map((cat) => {
                 const spend = Number(cat.spentUsd ?? cat.totalSpent ?? cat.amount ?? 0);
                 const pct = Math.min(100, Math.round((spend / maxCategorySpend) * 100));
@@ -202,11 +233,14 @@ export default function BehaviorAuditView({
                 return (
                   <div key={cat.category} className="bar-row">
                     <div className="bar-label-line">
-                      <span style={{ fontWeight: 600 }}>
+                      <span style={{ fontWeight: 500 }}>
                         {categoryLabel(cat.category, categories)}
                       </span>
-                      <span className="mono small">
-                        {formatCurrency(spend, { decimals: 0 })} ({formatPct(share, 0)})
+                      <span className="num small muted">
+                        <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                          {formatCurrency(spend, { decimals: 0 })}
+                        </strong>{' '}
+                        ({formatPct(share, 0)})
                       </span>
                     </div>
                     <div className="progress-track">
@@ -221,44 +255,33 @@ export default function BehaviorAuditView({
 
         <section className="panel">
           <div className="panel-header">
-            <div>
-              <h2 className="panel-title">Frequent Merchants &amp; Habits</h2>
-              <p className="panel-desc">Highlights recurring places where another card pays more.</p>
-            </div>
+            <h2 className="panel-title">Top places to switch</h2>
           </div>
           {!audit.topMerchants || audit.topMerchants.length === 0 ? (
-            <p className="small muted">No recurring merchants detected yet.</p>
+            <p className="small muted">No recurring merchants yet.</p>
           ) : (
-            <div className="stack-sm">
+            <div className="hairline-list">
               {audit.topMerchants.slice(0, 6).map((m) => {
                 const missed = Number(m.missedUsd ?? m.missedValueUsd ?? 0);
                 const spent = Number(m.spentUsd ?? m.totalSpent ?? m.amount ?? 0);
                 const hasLeak = missed > 0.25;
                 return (
-                  <div key={m.merchant} className="runner-row">
+                  <div key={m.merchant} className="hairline-row">
                     <div style={{ minWidth: 0 }}>
-                      <div className="runner-name row" style={{ gap: 6 }}>
-                        <span>{m.merchant}</span>
-                        {hasLeak && (
-                          <span className="badge badge-crimson">
-                            <AlertTriangle size={11} aria-hidden="true" />
-                            Suboptimal
-                          </span>
-                        )}
-                      </div>
-                      <div className="runner-sub">
+                      <div style={{ fontWeight: 600, fontSize: 13.5 }}>{m.merchant}</div>
+                      <div className="small muted">
                         {m.count} {m.count === 1 ? 'visit' : 'visits'} ·{' '}
                         {categoryLabel(m.category, categories)}
                       </div>
                     </div>
-                    <div className="text-right" style={{ flexShrink: 0 }}>
-                      <div className="mono" style={{ fontWeight: 600 }}>
+                    <div className="text-right num" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+                      <div style={{ fontWeight: 600, fontSize: 13.5 }}>
                         {formatCurrency(spent, { decimals: 0 })}
                       </div>
-                      {hasLeak && (
-                        <div className="mono small crimson">
-                          -{formatCurrency(missed)} missed
-                        </div>
+                      {hasLeak ? (
+                        <div className="small danger">-{formatCurrency(missed)} missed</div>
+                      ) : (
+                        <div className="small positive">Optimal</div>
                       )}
                     </div>
                   </div>
@@ -269,232 +292,67 @@ export default function BehaviorAuditView({
         </section>
       </div>
 
-      {/* Quick Log + CSV Importer */}
-      <div className="two-col-grid">
-        <section className="panel">
-          <div className="panel-header">
-            <div>
-              <h2 className="panel-title">Quick Log Purchase</h2>
-              <p className="panel-desc">Automatically scores actual vs. optimal card return.</p>
-            </div>
-          </div>
-          <form className="stack" onSubmit={handleLogSubmit}>
-            <div className="form-grid-2">
-              <div className="field">
-                <label htmlFor={merchantId} className="field-label">
-                  Merchant *
-                </label>
-                <input
-                  id={merchantId}
-                  className="input"
-                  required
-                  maxLength={160}
-                  value={merchant}
-                  onChange={(e) => setMerchant(e.target.value)}
-                  placeholder="e.g., Sweetgreen"
-                />
-              </div>
-              <div className="field">
-                <label htmlFor={amountId} className="field-label">
-                  Amount ($) *
-                </label>
-                <input
-                  id={amountId}
-                  className="input mono"
-                  required
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="24.50"
-                />
-              </div>
-            </div>
-            <div className="field">
-              <label htmlFor={cardIdInput} className="field-label">
-                Card Used
+      <section className="panel">
+        <div className="panel-header">
+          <h2 className="panel-title">Transactions</h2>
+          <div className="spending-filter-row">
+            <div style={{ position: 'relative', minWidth: 180 }}>
+              <Search
+                size={14}
+                style={{
+                  position: 'absolute',
+                  left: 10,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'var(--text-muted)',
+                  pointerEvents: 'none',
+                }}
+                aria-hidden="true"
+              />
+              <label htmlFor={filterId} className="sr-only">
+                Filter transactions
               </label>
-              <select
-                id={cardIdInput}
-                className="select"
-                value={activeCardId}
-                onChange={(e) => setCardId(e.target.value)}
-                disabled={!cards.length}
-              >
-                {cards.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="form-grid-2">
-              <div className="field">
-                <label htmlFor={categoryId} className="field-label">
-                  Category
-                </label>
-                <select
-                  id={categoryId}
-                  className="select"
-                  value={categoryOverride}
-                  onChange={(e) => setCategoryOverride(e.target.value)}
-                >
-                  <option value="">Auto-detect</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor={dateId} className="field-label">
-                  Date
-                </label>
-                <input
-                  id={dateId}
-                  className="input"
-                  type="date"
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                />
-              </div>
-            </div>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              style={{ alignSelf: 'flex-start' }}
-              disabled={logging || !cards.length}
-            >
-              <Plus size={15} aria-hidden="true" />
-              <span>{logging ? 'Logging...' : 'Log Purchase'}</span>
-            </button>
-          </form>
-        </section>
-
-        <section className="panel">
-          <div className="panel-header">
-            <div>
-              <h2 className="panel-title">CSV Statement Importer</h2>
-              <p className="panel-desc">
-                Supports Chase, Amex, Capital One, Citi, Discover, Apple Card, and generic CSVs.
-              </p>
-            </div>
-          </div>
-          <div className="stack">
-            <div
-              className={`dropzone ${dragging ? 'dragging' : ''}`}
-              role="button"
-              tabIndex={0}
-              onClick={() => fileInputRef.current?.click()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  fileInputRef.current?.click();
-                }
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragging(false);
-                const file = e.dataTransfer.files?.[0];
-                if (file) handleFileSelected(file);
-              }}
-            >
-              <Upload size={20} style={{ marginBottom: 6, color: 'var(--brand-primary)' }} aria-hidden="true" />
-              <div style={{ fontWeight: 600, fontSize: 13.5 }}>
-                Drop a CSV statement or click to browse
-              </div>
-              <div className="small muted">Parsed locally in your browser; bill payments skipped</div>
               <input
-                ref={fileInputRef}
-                type="file"
-                accept=".csv,text/csv"
-                className="sr-only"
-                onChange={(e) => handleFileSelected(e.target.files?.[0])}
+                id={filterId}
+                className="input"
+                style={{ paddingLeft: 30, paddingTop: 6, paddingBottom: 6, fontSize: 13 }}
+                type="text"
+                placeholder="Filter merchants..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
               />
             </div>
-
-            <div className="field">
-              <label htmlFor={csvPasteId} className="field-label">
-                Or paste CSV rows
-              </label>
-              <textarea
-                id={csvPasteId}
-                className="textarea mono"
-                style={{ fontSize: 12, minHeight: 74 }}
-                value={csvText}
-                onChange={(e) => setCsvText(e.target.value)}
-                placeholder="Date,Description,Category,Amount&#10;2026-12-20,Trader Joe's,Groceries,84.12"
-              />
-              {csvText.trim() && (
-                <div
-                  role="status"
-                  className={`form-hint ${parsedCsvRows.length > 0 ? 'sage' : 'crimson'}`}
-                  style={{ fontWeight: 500 }}
-                >
-                  {parsedCsvRows.length > 0
-                    ? `Ready to import ${parsedCsvRows.length} purchase ${parsedCsvRows.length === 1 ? 'row' : 'rows'} (payments & credits excluded).`
-                    : 'No purchase rows recognized yet. Ensure columns include Date, Description/Merchant, and Amount (bill payments are skipped automatically).'}
-                </div>
-              )}
-            </div>
-
-            <div className="row-between">
-              <div className="field" style={{ flex: 1, minWidth: 160 }}>
-                <label htmlFor={csvCardId} className="field-label">
-                  Map Statement to Card
-                </label>
-                <select
-                  id={csvCardId}
-                  className="select"
-                  value={activeCsvCardId}
-                  onChange={(e) => setCsvSelectedCardId(e.target.value)}
-                  disabled={!cards.length}
-                >
-                  {cards.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <div className="tab-bar" role="tablist" aria-label="Filter transactions">
               <button
                 type="button"
-                className="btn btn-primary"
-                style={{ alignSelf: 'flex-end' }}
-                disabled={!parsedCsvRows.length || !activeCsvCardId || importing}
-                onClick={handleImportCsv}
+                role="tab"
+                aria-selected={ledgerFilter === 'all'}
+                className={`tab-btn ${ledgerFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setLedgerFilter('all')}
               >
-                <FileSpreadsheet size={15} aria-hidden="true" />
-                <span>
-                  {importing
-                    ? 'Importing...'
-                    : `Import ${parsedCsvRows.length} ${parsedCsvRows.length === 1 ? 'Row' : 'Rows'}`}
-                </span>
+                All
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={ledgerFilter === 'missed'}
+                className={`tab-btn ${ledgerFilter === 'missed' ? 'active' : ''}`}
+                onClick={() => setLedgerFilter('missed')}
+              >
+                Missed only
               </button>
             </div>
           </div>
-        </section>
-      </div>
-
-      {/* Audited Ledger */}
-      <section className="panel">
-        <div className="panel-header">
-          <div>
-            <h2 className="panel-title">Transaction Ledger</h2>
-            <p className="panel-desc">Actual card used versus highest-earning option in your wallet.</p>
-          </div>
         </div>
-        {sortedTransactions.length === 0 ? (
+
+        {filteredTransactions.length === 0 ? (
           <div className="empty-state">
-            <h3>No transactions yet</h3>
-            <p className="small">Log a purchase above or upload a bank statement CSV.</p>
+            <h3>{sortedTransactions.length === 0 ? 'No transactions yet' : 'No matching purchases'}</h3>
+            <p className="small">
+              {sortedTransactions.length === 0
+                ? 'Log a purchase or import a CSV statement to analyze your cards.'
+                : 'Try clearing your search or switching back to All.'}
+            </p>
           </div>
         ) : (
           <>
@@ -507,47 +365,49 @@ export default function BehaviorAuditView({
                       <th>Merchant</th>
                       <th>Category</th>
                       <th className="text-right">Amount</th>
-                      <th>Actual Card</th>
-                      <th>Optimal Card</th>
-                      <th className="text-right">Missed</th>
+                      <th>Card used</th>
+                      <th>Best card</th>
+                      <th className="text-right">Difference</th>
                       <th aria-label="Actions" />
                     </tr>
                   </thead>
                   <tbody>
-                    {sortedTransactions.slice(0, 60).map((tx) => {
+                    {filteredTransactions.slice(0, 60).map((tx) => {
                       const missed = Number(tx.missedValueUsd || 0);
                       return (
                         <tr key={tx.id || tx.externalId}>
-                          <td className="mono small">{formatShortDate(tx.date)}</td>
-                          <td style={{ fontWeight: 600 }}>{tx.merchant}</td>
+                          <td className="num small muted">{formatShortDate(tx.date)}</td>
+                          <td style={{ fontWeight: 500 }}>{tx.merchant}</td>
                           <td>
                             <span className="badge badge-neutral">
                               {categoryLabel(tx.category, categories)}
                             </span>
                           </td>
-                          <td className="text-right mono">{formatCurrency(tx.amount)}</td>
+                          <td className="text-right num" style={{ fontWeight: 500 }}>
+                            {formatCurrency(tx.amount)}
+                          </td>
                           <td>
                             <div>{tx.cardName}</div>
-                            <div className="mono small muted">{formatCurrency(tx.earnedValueUsd)}</div>
+                            <div className="num small muted">{formatCurrency(tx.earnedValueUsd)}</div>
                           </td>
                           <td>
                             <div>{tx.optimalCardName}</div>
-                            <div className="mono small sage">{formatCurrency(tx.optimalValueUsd)}</div>
+                            <div className="num small positive">{formatCurrency(tx.optimalValueUsd)}</div>
                           </td>
-                          <td className="text-right mono">
+                          <td className="text-right num">
                             {missed > 0.05 ? (
-                              <span className="crimson" style={{ fontWeight: 600 }}>
+                              <span className="danger" style={{ fontWeight: 500 }}>
                                 -{formatCurrency(missed)}
                               </span>
                             ) : (
-                              <span className="sage">Optimal</span>
+                              <span className="positive">Optimal</span>
                             )}
                           </td>
                           <td className="text-right">
                             {tx.id && (
                               <button
                                 type="button"
-                                className="btn btn-ghost btn-sm"
+                                className="btn btn-ghost btn-icon"
                                 onClick={() => onDeleteTransaction(tx)}
                                 aria-label={`Delete ${tx.merchant} transaction`}
                               >
@@ -564,45 +424,41 @@ export default function BehaviorAuditView({
             </div>
 
             <div className="mobile-tx-list" aria-label="Transaction entries">
-              {sortedTransactions.slice(0, 60).map((tx) => {
+              {filteredTransactions.slice(0, 60).map((tx) => {
                 const missed = Number(tx.missedValueUsd || 0);
                 return (
                   <article key={`m-${tx.id || tx.externalId}`} className="mobile-tx-card">
                     <div className="row-between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--brand-primary)' }}>
-                          {tx.merchant}
-                        </div>
-                        <div className="row" style={{ gap: 6, marginTop: 4 }}>
-                          <span className="mono small muted">{formatShortDate(tx.date)}</span>
+                        <div style={{ fontWeight: 600, fontSize: 14 }}>{tx.merchant}</div>
+                        <div className="row" style={{ gap: 6, marginTop: 3 }}>
+                          <span className="num small muted">{formatShortDate(tx.date)}</span>
                           <span className="badge badge-neutral">
                             {categoryLabel(tx.category, categories)}
                           </span>
                         </div>
                       </div>
-                      <div className="text-right" style={{ flexShrink: 0 }}>
-                        <div className="mono" style={{ fontWeight: 600 }}>
-                          {formatCurrency(tx.amount)}
-                        </div>
+                      <div className="text-right num" style={{ flexShrink: 0 }}>
+                        <div style={{ fontWeight: 600 }}>{formatCurrency(tx.amount)}</div>
                         {missed > 0.05 ? (
-                          <span className="badge badge-crimson mono badge-nowrap">
+                          <span className="badge badge-danger num badge-nowrap">
                             -{formatCurrency(missed)}
                           </span>
                         ) : (
-                          <span className="badge badge-sage badge-nowrap">Optimal</span>
+                          <span className="badge badge-positive badge-nowrap">Optimal</span>
                         )}
                       </div>
                     </div>
                     <div className="mobile-tx-card-grid">
                       <div>
-                        <div className="metric-label">Actual Card</div>
+                        <div className="metric-label">Card used</div>
                         <div style={{ fontWeight: 500 }}>{tx.cardName}</div>
-                        <div className="mono small muted">{formatCurrency(tx.earnedValueUsd)}</div>
+                        <div className="num small muted">{formatCurrency(tx.earnedValueUsd)}</div>
                       </div>
                       <div>
-                        <div className="metric-label">Optimal Card</div>
+                        <div className="metric-label">Best card</div>
                         <div style={{ fontWeight: 500 }}>{tx.optimalCardName}</div>
-                        <div className="mono small sage">{formatCurrency(tx.optimalValueUsd)}</div>
+                        <div className="num small positive">{formatCurrency(tx.optimalValueUsd)}</div>
                       </div>
                     </div>
                     {tx.id && (
@@ -625,6 +481,227 @@ export default function BehaviorAuditView({
           </>
         )}
       </section>
+
+      {/* Log Purchase Modal */}
+      <Modal
+        isOpen={logModalOpen}
+        onClose={() => setLogModalOpen(false)}
+        title="Log purchase"
+        subtitle="Scores the card you used against the best option in your wallet."
+        maxWidth={500}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setLogModalOpen(false)}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="quick-log-form"
+              className="btn btn-primary"
+              disabled={logging || !cards.length}
+            >
+              {logging ? 'Saving...' : 'Save purchase'}
+            </button>
+          </>
+        }
+      >
+        <form id="quick-log-form" className="stack" onSubmit={handleLogSubmit}>
+          <div className="form-grid-2">
+            <div className="field">
+              <label htmlFor={merchantId} className="field-label">
+                Merchant *
+              </label>
+              <input
+                id={merchantId}
+                className="input"
+                required
+                maxLength={160}
+                value={merchant}
+                onChange={(e) => setMerchant(e.target.value)}
+                placeholder="e.g., Sweetgreen"
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={amountId} className="field-label">
+                Amount ($) *
+              </label>
+              <input
+                id={amountId}
+                className="input num"
+                required
+                type="number"
+                min="0.01"
+                step="0.01"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="24.50"
+              />
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor={cardIdInput} className="field-label">
+              Card used
+            </label>
+            <select
+              id={cardIdInput}
+              className="select"
+              value={activeCardId}
+              onChange={(e) => setCardId(e.target.value)}
+              disabled={!cards.length}
+            >
+              {cards.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="form-grid-2">
+            <div className="field">
+              <label htmlFor={categoryId} className="field-label">
+                Category
+              </label>
+              <select
+                id={categoryId}
+                className="select"
+                value={categoryOverride}
+                onChange={(e) => setCategoryOverride(e.target.value)}
+              >
+                <option value="">Auto-detect</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor={dateId} className="field-label">
+                Date
+              </label>
+              <input
+                id={dateId}
+                className="input"
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+              />
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Import CSV Modal */}
+      <Modal
+        isOpen={csvModalOpen}
+        onClose={() => setCsvModalOpen(false)}
+        title="Import CSV statement"
+        subtitle="Parsed locally in your browser. Chase, Amex, Capital One, Citi, Discover, Apple Card, and generic CSVs are supported."
+        maxWidth={560}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setCsvModalOpen(false)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!parsedCsvRows.length || !activeCsvCardId || importing}
+              onClick={handleImportCsv}
+            >
+              <FileSpreadsheet size={14} aria-hidden="true" />
+              <span>
+                {importing
+                  ? 'Importing...'
+                  : `Import ${parsedCsvRows.length} ${parsedCsvRows.length === 1 ? 'row' : 'rows'}`}
+              </span>
+            </button>
+          </>
+        }
+      >
+        <div className="stack">
+          <div
+            className={`dropzone ${dragging ? 'dragging' : ''}`}
+            role="button"
+            tabIndex={0}
+            onClick={() => fileInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file) handleFileSelected(file);
+            }}
+          >
+            <Upload size={18} style={{ marginBottom: 4, color: 'var(--brand-primary)' }} aria-hidden="true" />
+            <div style={{ fontWeight: 500, fontSize: 13.5 }}>
+              Drop a CSV file or click to browse
+            </div>
+            <div className="small muted">Bill payments are skipped automatically</div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="sr-only"
+              onChange={(e) => handleFileSelected(e.target.files?.[0])}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor={csvPasteId} className="field-label">
+              Or paste CSV rows
+            </label>
+            <textarea
+              id={csvPasteId}
+              className="textarea mono"
+              style={{ fontSize: 12, minHeight: 88 }}
+              value={csvText}
+              onChange={(e) => setCsvText(e.target.value)}
+              placeholder={"Date,Description,Category,Amount\n2026-12-20,Trader Joe's,Groceries,84.12"}
+            />
+            {csvText.trim() && (
+              <div
+                role="status"
+                className={`form-hint ${parsedCsvRows.length > 0 ? 'positive' : 'danger'}`}
+                style={{ fontWeight: 500 }}
+              >
+                {parsedCsvRows.length > 0
+                  ? `Ready to import ${parsedCsvRows.length} purchase ${parsedCsvRows.length === 1 ? 'row' : 'rows'}.`
+                  : 'No purchase rows recognized yet. Include Date, Description, and Amount columns.'}
+              </div>
+            )}
+          </div>
+
+          <div className="field">
+            <label htmlFor={csvCardId} className="field-label">
+              Assign statement to card
+            </label>
+            <select
+              id={csvCardId}
+              className="select"
+              value={activeCsvCardId}
+              onChange={(e) => setCsvSelectedCardId(e.target.value)}
+              disabled={!cards.length}
+            >
+              {cards.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

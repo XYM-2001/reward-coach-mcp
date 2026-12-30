@@ -1,37 +1,35 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
+  AlertCircle,
   ArrowRight,
   Check,
-  MessageSquare,
+  ChevronDown,
+  ChevronUp,
   Send,
-  Sparkles,
   Tag,
   X,
 } from 'lucide-react';
 import {
+  MiniCardArt,
   categoryLabel,
   formatCurrency,
   formatNumber,
   formatPct,
 } from './Modal.jsx';
 
-const SAMPLE_MERCHANTS = [
+const QUICK_EXAMPLES = [
   { label: "Trader Joe's", amount: 92 },
   { label: 'Whole Foods', amount: 145 },
   { label: 'Sweetgreen', amount: 22 },
-  { label: 'Delta Air Lines', amount: 480 },
-  { label: 'Uber', amount: 34 },
-  { label: 'Amazon', amount: 75 },
-  { label: 'Shell Gas', amount: 58 },
+  { label: 'Delta Air Lines', shortLabel: 'Delta', amount: 480 },
 ];
 
 const LLM_PROVIDERS = [
-  { id: 'builtin', baseLabel: 'Built-in Instant Coach (Zero tokens)' },
-  { id: 'gemini', baseLabel: 'Gemini API', defaultModel: 'gemini-helium' },
-  { id: 'openai', baseLabel: 'OpenAI', defaultModel: 'gpt-4o-mini' },
-  { id: 'anthropic', baseLabel: 'Anthropic', defaultModel: 'claude-sonnet-4-5' },
-  { id: 'custom', baseLabel: 'Custom HTTPS Endpoint' },
+  { id: 'builtin', label: 'Built-in coach' },
+  { id: 'gemini', label: 'Gemini', defaultModel: 'gemini-helium' },
+  { id: 'openai', label: 'OpenAI', defaultModel: 'gpt-4o-mini' },
+  { id: 'anthropic', label: 'Anthropic', defaultModel: 'claude-sonnet-4-5' },
+  { id: 'custom', label: 'Custom API' },
 ];
 
 function renderFormattedMessage(text) {
@@ -60,6 +58,7 @@ export default function QuickAskCoach({
   coachingPlan,
   completedActionMap,
   onSetCoachingStatus,
+  onLogPurchase,
   recommendCard,
   inferCategory,
   answerQuickQuestion,
@@ -82,6 +81,10 @@ export default function QuickAskCoach({
   const [amountInput, setAmountInput] = useState('92');
   const [categoryOverride, setCategoryOverride] = useState('');
   const [prioritizeWelcomeBonus, setPrioritizeWelcomeBonus] = useState(false);
+  const [loggingSwipe, setLoggingSwipe] = useState(false);
+
+  const [expandedSteps, setExpandedSteps] = useState(() => new Set());
+  const [showAllActions, setShowAllActions] = useState(false);
 
   const [selectedProvider, setSelectedProvider] = useState('builtin');
   const [chatInput, setChatInput] = useState('');
@@ -90,8 +93,7 @@ export default function QuickAskCoach({
     {
       id: 'welcome-msg',
       role: 'assistant',
-      provider: 'Built-in Instant Coach',
-      text: 'Ask me which card to swipe, check expiring statement credits, audit your redemption settings, or review missed rewards from recent spending.',
+      text: 'Ask which card to swipe, what credits expire soon, or whether auto-redeem is costing you value.',
     },
   ]);
 
@@ -134,58 +136,82 @@ export default function QuickAskCoach({
   ]);
 
   const best = recommendationResult?.best || null;
+  const bestCardObj = useMemo(
+    () => cards.find((c) => c.id === best?.cardId) || null,
+    [cards, best]
+  );
   const runnersUp = (recommendationResult?.recommendations || []).slice(1, 5);
 
-  const visibleActions = useMemo(() => {
-    return coachingPlan.filter((item) => {
-      const status = completedActionMap.get(item.ruleKey);
-      return status !== 'dismissed';
-    });
-  }, [coachingPlan, completedActionMap]);
+  const visibleActions = useMemo(
+    () =>
+      coachingPlan.filter((item) => {
+        const status = completedActionMap.get(item.ruleKey);
+        return status !== 'dismissed';
+      }),
+    [coachingPlan, completedActionMap]
+  );
 
-  const openActionsCount = visibleActions.filter(
-    (a) => completedActionMap.get(a.ruleKey) !== 'completed'
-  ).length;
+  const displayedActions = showAllActions ? visibleActions : visibleActions.slice(0, 3);
+
+  const toggleSteps = (key) => {
+    setExpandedSteps((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   const getVaultProviderConfig = (provider) => {
     if (!vaultUnlocked || !vaultSecrets?.llm) return null;
     const cfg = vaultSecrets.llm[provider];
     if (!cfg) return null;
-    if (provider === 'custom') {
-      return cfg.baseUrl && cfg.apiKey ? cfg : null;
-    }
+    if (provider === 'custom') return cfg.baseUrl && cfg.apiKey ? cfg : null;
     return cfg.apiKey ? cfg : null;
   };
 
   const providerOptions = useMemo(
     () =>
       LLM_PROVIDERS.map((opt) => {
-        if (opt.id === 'builtin') {
-          return { id: opt.id, label: opt.baseLabel };
-        }
-        const cfg =
-          vaultUnlocked && vaultSecrets?.llm ? vaultSecrets.llm[opt.id] : null;
+        if (opt.id === 'builtin') return { id: opt.id, label: opt.label };
+        const cfg = vaultUnlocked && vaultSecrets?.llm ? vaultSecrets.llm[opt.id] : null;
         const ready =
           opt.id === 'custom'
             ? Boolean(cfg?.baseUrl && cfg?.apiKey)
             : Boolean(cfg?.apiKey);
-        const modelText = cfg?.model || opt.defaultModel || '';
-        const modelSuffix = modelText ? ` (${modelText})` : '';
         return {
           id: opt.id,
-          label: `${opt.baseLabel}${modelSuffix} — ${ready ? 'Ready' : 'Configure in Vault'}`,
+          label: ready ? `${opt.label} (Ready)` : opt.label,
         };
       }),
     [vaultUnlocked, vaultSecrets]
   );
+
+  const handleLogRecommended = async () => {
+    if (!best || !onLogPurchase || loggingSwipe) return;
+    setLoggingSwipe(true);
+    try {
+      await onLogPurchase({
+        cardId: best.cardId,
+        cardName: best.cardName,
+        merchant: merchant.trim() || categoryLabel(categoryOverride || detectedCategory, categories),
+        category: categoryOverride || recommendationResult?.inferredCategory || detectedCategory,
+        amount: numericAmount,
+        date: new Date().toISOString().slice(0, 10),
+        source: 'manual',
+        externalId: `quick-${Date.now()}`,
+      });
+    } finally {
+      setLoggingSwipe(false);
+    }
+  };
 
   const sendQuestion = async (rawPrompt) => {
     const prompt = String(rawPrompt || '').trim();
     if (!prompt || chatBusy) return;
 
     setChatInput('');
-    const userMsg = { id: `u-${Date.now()}`, role: 'user', text: prompt };
-    setMessages((prev) => [...prev, userMsg]);
+    setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: prompt }]);
     setChatBusy(true);
 
     try {
@@ -196,21 +222,21 @@ export default function QuickAskCoach({
           transactions,
           offers,
         });
-        const firstHighlight = localReply.coachingHighlights?.[0];
-        const highlightText = firstHighlight
-          ? typeof firstHighlight === 'string'
-            ? firstHighlight
-            : `${firstHighlight.title || ''}${firstHighlight.detail ? ` — ${firstHighlight.detail}` : ''}`
-          : '';
-        const extras = highlightText ? `\n\nCoaching note: ${highlightText}` : '';
+        let text = localReply.answer;
+        if (localReply.intent !== 'recommend') {
+          const firstHighlight = localReply.coachingHighlights?.[0];
+          const highlightText = firstHighlight
+            ? typeof firstHighlight === 'string'
+              ? firstHighlight
+              : `${firstHighlight.title || ''}${firstHighlight.detail ? ` (${firstHighlight.detail})` : ''}`
+            : '';
+          if (highlightText && !text.includes(firstHighlight?.title || '___')) {
+            text = `${text}\n\nNext step: ${highlightText}`;
+          }
+        }
         setMessages((prev) => [
           ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            provider: 'Built-in Instant Coach',
-            text: `${localReply.answer}${extras}`,
-          },
+          { id: `a-${Date.now()}`, role: 'assistant', text },
         ]);
       } else {
         const provCfg = getVaultProviderConfig(selectedProvider);
@@ -226,22 +252,17 @@ export default function QuickAskCoach({
             {
               id: `a-${Date.now()}`,
               role: 'assistant',
-              provider: 'Preview Local Fallback',
-              text: `${fallback.answer}\n\nSign in with Google and configure your ${selectedProvider} key in Vault & Bank Sync to run cloud LLM coaching.`,
+              text: `${fallback.answer}\n\nSign in and add your ${selectedProvider} key in Connect to use external models.`,
             },
           ]);
         } else if (!provCfg) {
-          onToast(
-            `Unlock your Vault and add a ${selectedProvider} API key in Vault & Bank Sync first.`,
-            'error'
-          );
+          onToast(`Add and unlock your ${selectedProvider} key in Connect first.`, 'error');
           setMessages((prev) => [
             ...prev,
             {
               id: `a-${Date.now()}`,
               role: 'assistant',
-              provider: 'Configuration Needed',
-              text: `Your ${selectedProvider} key is not unlocked yet. Open Vault & Bank Sync to unlock or save your key, or switch to the Built-in Instant Coach (zero tokens).`,
+              text: `No ${selectedProvider} key is unlocked yet. Open Connect → AI Models & Vault, or switch back to Built-in coach.`,
             },
           ]);
         } else {
@@ -260,7 +281,6 @@ export default function QuickAskCoach({
             {
               id: `a-${Date.now()}`,
               role: 'assistant',
-              provider: `${selectedProvider}${data?.model ? ` · ${data.model}` : ''}`,
               text: data?.reply || data?.answer || 'No response returned.',
             },
           ]);
@@ -272,7 +292,6 @@ export default function QuickAskCoach({
         {
           id: `a-${Date.now()}`,
           role: 'assistant',
-          provider: 'Coach Notice',
           text: err?.message || 'Unable to reach coach right now.',
         },
       ]);
@@ -286,42 +305,96 @@ export default function QuickAskCoach({
     await sendQuestion(chatInput);
   };
 
+  // New signed-in account with empty wallet: calm 3-step onboarding
+  if (user && cards.length === 0) {
+    return (
+      <div className="stack" style={{ gap: 22 }}>
+        <div className="page-header">
+          <div>
+            <h1 className="page-title">Get started</h1>
+            <p className="page-subtitle">
+              Three quick steps to start picking your highest-earning card.
+            </p>
+          </div>
+        </div>
+
+        <div className="step-strip">
+          <div className="step-strip-item">
+            <span className="step-num">1</span>
+            <div className="step-title">Add your cards</div>
+            <p className="step-desc">
+              Pick from 26 US cards by name only. Never enter a card number or login.
+            </p>
+            <div className="row" style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => onNavigate('wallet')}
+              >
+                Add first card
+              </button>
+              {onLoadStarterWallet && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={onLoadStarterWallet}
+                >
+                  Load sample cards
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="step-strip-item">
+            <span className="step-num">2</span>
+            <div className="step-title">Import spending</div>
+            <p className="step-desc">
+              Upload a CSV statement in Spending or optionally link a bank in Connect.
+            </p>
+            <div style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onNavigate('audit')}
+              >
+                Go to Spending
+              </button>
+            </div>
+          </div>
+          <div className="step-strip-item">
+            <span className="step-num">3</span>
+            <div className="step-title">Connect your assistant</div>
+            <p className="step-desc">
+              Create one private link in Connect and paste it into Antigravity or another AI tool.
+            </p>
+            <div style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onNavigate('assistants')}
+              >
+                Open Connect
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const userHasChatted = messages.some((m) => m.role === 'user');
+
   return (
-    <div className="stack" style={{ gap: 24 }}>
+    <div className="stack" style={{ gap: 22 }}>
       <div className="page-header">
         <div>
-          <div className="page-eyebrow">Decision Desk</div>
-          <h1 className="page-title">Quick Ask &amp; Coach</h1>
+          <h1 className="page-title">Best card to use</h1>
           <p className="page-subtitle">
-            Know the highest-return card before you tap, catch silent redemption leaks, and review
-            prioritized guidance grounded in your wallet.
+            Enter a store and amount to see which card earns the most.
           </p>
-        </div>
-        <div className="row">
-          <span className="badge badge-emerald">
-            <Sparkles size={12} aria-hidden="true" />
-            {openActionsCount} open coaching {openActionsCount === 1 ? 'action' : 'actions'}
-          </span>
         </div>
       </div>
 
-      {/* Hero Reactive Recommendation Bar */}
       <section className="hero-ask" aria-label="Instant card picker">
-        <div className="row-between">
-          <div>
-            <h2 className="panel-title" style={{ fontSize: 28 }}>
-              Where are you paying?
-            </h2>
-            <p className="panel-desc">
-              Instant evaluation across earn rates, monthly spending caps, active offers, and
-              statement credits.
-            </p>
-          </div>
-          <span className="badge badge-neutral">
-            Category: {categoryLabel(categoryOverride || detectedCategory, categories)}
-          </span>
-        </div>
-
         <div className="hero-controls">
           <div className="field">
             <label htmlFor={merchantId} className="field-label">
@@ -331,29 +404,32 @@ export default function QuickAskCoach({
               id={merchantId}
               className="input"
               type="text"
-              placeholder="e.g., Trader Joe's, Delta, Sweetgreen..."
+              placeholder="Store or category, e.g. Trader Joe's"
               value={merchant}
               onChange={(e) => setMerchant(e.target.value)}
             />
           </div>
           <div className="field">
             <label htmlFor={amountId} className="field-label">
-              Amount ($)
+              Amount
             </label>
-            <input
-              id={amountId}
-              className="input mono"
-              type="number"
-              min="1"
-              step="1"
-              placeholder="50"
-              value={amountInput}
-              onChange={(e) => setAmountInput(e.target.value)}
-            />
+            <div className="input-prefix-wrap">
+              <span className="input-prefix" aria-hidden="true">$</span>
+              <input
+                id={amountId}
+                className="input input-with-prefix num"
+                type="number"
+                min="1"
+                step="1"
+                placeholder="50"
+                value={amountInput}
+                onChange={(e) => setAmountInput(e.target.value)}
+              />
+            </div>
           </div>
           <div className="field">
             <label htmlFor={categoryId} className="field-label">
-              Category Override
+              Category
             </label>
             <select
               id={categoryId}
@@ -362,7 +438,7 @@ export default function QuickAskCoach({
               onChange={(e) => setCategoryOverride(e.target.value)}
             >
               <option value="">
-                Auto ({categoryLabel(detectedCategory, categories)})
+                Auto: {categoryLabel(detectedCategory, categories)}
               </option>
               {categories.map((cat) => (
                 <option key={cat.id} value={cat.id}>
@@ -373,7 +449,7 @@ export default function QuickAskCoach({
           </div>
           <label
             className={`toggle-pill ${prioritizeWelcomeBonus ? 'active' : ''}`}
-            style={{ height: 40 }}
+            style={{ height: 37 }}
           >
             <input
               type="checkbox"
@@ -384,93 +460,70 @@ export default function QuickAskCoach({
           </label>
         </div>
 
-        <div className="quick-merchant-chips" aria-label="Example merchants">
-          {SAMPLE_MERCHANTS.map((m) => (
+        <div className="quick-chips" aria-label="Quick examples">
+          {QUICK_EXAMPLES.map((m) => (
             <button
               key={m.label}
               type="button"
-              className="chip-btn"
+              className={`chip-btn ${merchant === m.label ? 'active' : ''}`}
               onClick={() => {
                 setMerchant(m.label);
                 setAmountInput(String(m.amount));
                 setCategoryOverride('');
               }}
             >
-              {m.label} · ${m.amount}
+              {m.shortLabel || m.label} · ${m.amount}
             </button>
           ))}
         </div>
 
-        {!best ? (
-          <div className="empty-state" style={{ marginTop: 20 }}>
-            <h3>Add a card to start getting recommendations</h3>
-            <p className="small">
-              Pick from 25+ major US cards in My Wallet — never enter a card number.
-            </p>
-            <div className="row" style={{ justifyContent: 'center', marginTop: 12 }}>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => onNavigate('wallet')}
-              >
-                Open My Wallet
-                <ArrowRight size={15} />
-              </button>
-              {user && onLoadStarterWallet && (
-                <button type="button" className="btn btn-secondary" onClick={onLoadStarterWallet}>
-                  Load Starter Portfolio
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
+        {best && (
           <div className="winner-layout">
-            <div className="winner-card">
+            <div className="winner-col">
               <div className="winner-top">
-                <div style={{ minWidth: 0 }}>
-                  <span className="badge badge-gold">Best Card for This Purchase</span>
-                  <div className="winner-card-name">{best.cardName}</div>
-                  <div className="small muted" style={{ marginTop: 2 }}>
-                    {best.issuer} · {best.rewardCurrency} ({best.pointValueCents.toFixed(1)}¢/pt)
+                <div className="winner-identity">
+                  <MiniCardArt card={bestCardObj || best} size="md" />
+                  <div style={{ minWidth: 0 }}>
+                    <div className="small muted" style={{ fontWeight: 500 }}>
+                      Recommended
+                    </div>
+                    <div className="winner-card-name">{best.cardName}</div>
+                    <div className="small muted">
+                      {best.issuer} · {best.pointValueCents.toFixed(1)}¢/pt
+                    </div>
                   </div>
                 </div>
                 <div className="text-right" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
-                  <div className="metric-label">Est. Return</div>
-                  <div
-                    className="mono"
-                    style={{ fontSize: 28, fontWeight: 600, color: 'var(--status-sage)' }}
-                  >
-                    {formatCurrency(best.totalValueUsd)}
-                  </div>
-                  <div className="mono small muted">{formatPct(best.effectivePct)} effective</div>
+                  <div className="winner-return">{formatCurrency(best.totalValueUsd)}</div>
+                  <div className="small muted num">{formatPct(best.effectivePct)} back</div>
                 </div>
               </div>
 
               <div className="winner-metrics">
                 <div className="metric-pair">
-                  <span className="metric-label">Multiplier</span>
+                  <span className="metric-label">Rate</span>
                   <span className="metric-value">{best.multiplier}x</span>
                 </div>
                 <div className="metric-pair">
-                  <span className="metric-label">Points Earned</span>
+                  <span className="metric-label">Points</span>
                   <span className="metric-value">{formatNumber(best.pointsEarned)}</span>
                 </div>
                 <div className="metric-pair">
-                  <span className="metric-label">Base Value</span>
+                  <span className="metric-label">Base value</span>
                   <span className="metric-value">{formatCurrency(best.baseValueUsd)}</span>
                 </div>
                 {best.offerCreditUsd > 0 && (
                   <div className="metric-pair">
-                    <span className="metric-label">Offer / Credit</span>
-                    <span className="metric-value sage">
+                    <span className="metric-label">Offer</span>
+                    <span className="metric-value positive">
                       +{formatCurrency(best.offerCreditUsd)}
                     </span>
                   </div>
                 )}
                 {best.welcomeBonusBoostUsd > 0 && (
                   <div className="metric-pair">
-                    <span className="metric-label">Bonus Focus</span>
-                    <span className="metric-value gold">
+                    <span className="metric-label">Bonus focus</span>
+                    <span className="metric-value warn">
                       +{formatCurrency(best.welcomeBonusBoostUsd)}
                     </span>
                   </div>
@@ -478,9 +531,9 @@ export default function QuickAskCoach({
               </div>
 
               {best.matchedOffers && best.matchedOffers.length > 0 && (
-                <div className="row" style={{ marginTop: 12 }}>
+                <div className="row" style={{ gap: 6 }}>
                   {best.matchedOffers.map((off, idx) => (
-                    <span key={`${off.id || off.title || idx}`} className="badge badge-sage">
+                    <span key={`${off.id || off.title || idx}`} className="badge badge-positive">
                       <Tag size={11} aria-hidden="true" />
                       {off.title || off}
                     </span>
@@ -492,7 +545,11 @@ export default function QuickAskCoach({
                 <ul className="reason-list">
                   {best.reasons.map((r, i) => (
                     <li key={i}>
-                      <Check size={14} style={{ color: 'var(--status-sage)', flexShrink: 0, marginTop: 3 }} aria-hidden="true" />
+                      <Check
+                        size={14}
+                        style={{ color: 'var(--status-positive)', flexShrink: 0, marginTop: 2 }}
+                        aria-hidden="true"
+                      />
                       <span>{r}</span>
                     </li>
                   ))}
@@ -500,54 +557,69 @@ export default function QuickAskCoach({
               )}
 
               {best.warnings && best.warnings.length > 0 && (
-                <div className="stack-sm" style={{ marginTop: 12 }}>
+                <div className="stack-sm">
                   {best.warnings.map((w, i) => (
-                    <div key={i} className="inline-warning">
-                      <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-                      <span>{w}</span>
+                    <div key={i} className="inline-notice">
+                      <div className="inline-notice-row">
+                        <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+                        <span>{w}</span>
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
+
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={loggingSwipe}
+                  onClick={handleLogRecommended}
+                >
+                  {loggingSwipe
+                    ? 'Logging...'
+                    : `Log ${formatCurrency(numericAmount, { decimals: 0 })} swipe`}
+                </button>
+              </div>
             </div>
 
-            <div className="stack-sm">
-              <div className="row-between" style={{ marginBottom: 2 }}>
-                <span className="nav-section-label" style={{ padding: 0 }}>
-                  Runner-up comparison
-                </span>
-                <span className="small muted">for {formatCurrency(numericAmount, { decimals: 0 })}</span>
+            <div style={{ minWidth: 0 }}>
+              <div className="runner-heading">
+                <span>Other cards</span>
+                <span className="num">for {formatCurrency(numericAmount, { decimals: 0 })}</span>
               </div>
               {runnersUp.length === 0 ? (
-                <div className="panel-subtle small muted">
-                  Add additional cards in My Wallet to compare side-by-side returns.
-                </div>
+                <p className="small muted">Add more cards in Cards to compare returns.</p>
               ) : (
-                <div className="runner-list">
+                <div className="hairline-list">
                   {runnersUp.map((rec) => {
+                    const cardObj = cards.find((c) => c.id === rec.cardId) || rec;
                     const rawDiff = (rec.totalValueUsd || 0) - (best.totalValueUsd || 0);
                     const diffClass =
-                      rawDiff < -0.01 ? 'crimson' : rawDiff > 0.01 ? 'sage' : 'muted';
+                      rawDiff < -0.01 ? 'danger' : rawDiff > 0.01 ? 'positive' : 'muted';
                     const diffLabel =
                       rawDiff < -0.01
                         ? `-${formatCurrency(Math.abs(rawDiff))}`
                         : rawDiff > 0.01
                           ? `+${formatCurrency(rawDiff)} cash val`
-                          : 'tied';
+                          : 'Same';
                     return (
-                      <div key={rec.cardId} className="runner-row">
-                        <div style={{ minWidth: 0 }}>
-                          <div className="runner-name">{rec.cardName}</div>
-                          <div className="runner-sub">
-                            {rec.multiplier}x · {formatPct(rec.effectivePct)} effective
-                            {rec.warnings?.length ? ' · check alert' : ''}
+                      <div key={rec.cardId} className="hairline-row">
+                        <div className="runner-left">
+                          <MiniCardArt card={cardObj} size="sm" />
+                          <div style={{ minWidth: 0 }}>
+                            <div className="runner-name">{rec.cardName}</div>
+                            <div className="runner-sub num">
+                              {rec.multiplier}x · {formatPct(rec.effectivePct)} back
+                              {rec.warnings?.length ? ' · check alert' : ''}
+                            </div>
                           </div>
                         </div>
-                        <div className="text-right" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
-                          <div className="mono" style={{ fontWeight: 600 }}>
+                        <div className="text-right num" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+                          <div style={{ fontWeight: 600, fontSize: 13.5 }}>
                             {formatCurrency(rec.totalValueUsd)}
                           </div>
-                          <div className={`mono small ${diffClass}`}>{diffLabel}</div>
+                          <div className={`small ${diffClass}`}>{diffLabel}</div>
                         </div>
                       </div>
                     );
@@ -559,121 +631,138 @@ export default function QuickAskCoach({
         )}
       </section>
 
-      {/* Split Panel: Prioritized Coaching Actions + Coach Chat */}
       <div className="split-grid">
-        <section className="panel" aria-label="Prioritized coaching actions">
+        <section className="panel" aria-label="Worth fixing">
           <div className="panel-header">
-            <div>
-              <h2 className="panel-title">Prioritized Coaching Plan</h2>
-              <p className="panel-desc">
-                Actionable steps ranked by annual dollar impact — including auto-statement-credit
-                leaks and expiring credits.
-              </p>
+            <div className="row" style={{ gap: 8 }}>
+              <h2 className="panel-title">Worth fixing</h2>
+              {visibleActions.length > 0 && (
+                <span className="small muted num">{visibleActions.length}</span>
+              )}
             </div>
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="btn-link"
               onClick={() => onNavigate('audit')}
             >
-              View audit
+              <span>View spending</span>
+              <ArrowRight size={13} aria-hidden="true" />
             </button>
           </div>
 
           {visibleActions.length === 0 ? (
             <div className="empty-state">
-              <h3>All clear for now</h3>
-              <p className="small">
-                No urgent redemption leaks or unaddressed alerts were detected in your wallet.
-              </p>
+              <h3>All caught up</h3>
+              <p className="small">No urgent redemption leaks or expiring perks found.</p>
             </div>
           ) : (
-            <div className="action-list">
-              {visibleActions.slice(0, 6).map((item) => {
-                const status = completedActionMap.get(item.ruleKey);
-                const isDone = status === 'completed';
-                const sevClass =
-                  item.severity === 'critical' || item.severity === 'high' ? item.severity : '';
-                return (
-                  <article
-                    key={item.ruleKey}
-                    className={`coaching-item ${sevClass} ${isDone ? 'completed' : ''}`}
-                  >
-                    <div className="coaching-item-top">
-                      <div className="coaching-title">{item.title}</div>
-                      {item.estimatedAnnualImpactUsd > 0 && (
-                        <span
-                          className={`badge ${
-                            item.severity === 'critical' || item.severity === 'high'
-                              ? 'badge-crimson'
-                              : 'badge-gold'
-                          } mono badge-nowrap`}
-                        >
-                          {formatCurrency(item.estimatedAnnualImpactUsd, { decimals: 0 })}/yr
-                        </span>
-                      )}
-                    </div>
-                    <p className="coaching-detail">{item.detail}</p>
-                    {Array.isArray(item.actionSteps) && item.actionSteps.length > 0 && (
-                      <ol className="coaching-steps">
-                        {item.actionSteps.slice(0, 3).map((step, i) => (
-                          <li key={i}>{step}</li>
-                        ))}
-                      </ol>
-                    )}
-                    <div className="coaching-footer">
-                      <span className="badge badge-neutral">{categoryLabel(item.category)}</span>
-                      <div className="row" style={{ gap: 6 }}>
-                        {isDone ? (
-                          <span className="badge badge-sage">
-                            <Check size={12} aria-hidden="true" />
-                            Done
+            <>
+              <div className="hairline-list">
+                {displayedActions.map((item) => {
+                  const isDone = completedActionMap.get(item.ruleKey) === 'completed';
+                  const isOpen = expandedSteps.has(item.ruleKey);
+                  return (
+                    <article
+                      key={item.ruleKey}
+                      className={`hairline-row hairline-row-stack ${isDone ? 'coaching-done' : ''}`}
+                    >
+                      <div className="row-between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
+                        <div className="coaching-title">{item.title}</div>
+                        {item.estimatedAnnualImpactUsd > 0 && (
+                          <span
+                            className={`badge num badge-nowrap ${
+                              item.severity === 'critical' || item.severity === 'high'
+                                ? 'badge-danger'
+                                : 'badge-warn'
+                            }`}
+                          >
+                            +{formatCurrency(item.estimatedAnnualImpactUsd, { decimals: 0 })}/yr
                           </span>
-                        ) : (
+                        )}
+                      </div>
+                      <p className="coaching-detail">{item.detail}</p>
+                      {isOpen && Array.isArray(item.actionSteps) && item.actionSteps.length > 0 && (
+                        <ol className="coaching-steps">
+                          {item.actionSteps.slice(0, 3).map((step, i) => (
+                            <li key={i}>{step}</li>
+                          ))}
+                        </ol>
+                      )}
+                      <div className="row-between">
+                        <div className="row" style={{ gap: 10 }}>
+                          {Array.isArray(item.actionSteps) && item.actionSteps.length > 0 && (
+                            <button
+                              type="button"
+                              className="btn-link small"
+                              onClick={() => toggleSteps(item.ruleKey)}
+                            >
+                              <span>{isOpen ? 'Hide steps' : 'How to fix'}</span>
+                              {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                            </button>
+                          )}
+                          {item.category === 'redemption' && (
+                            <button
+                              type="button"
+                              className="btn-link small"
+                              onClick={() => onNavigate('wallet')}
+                            >
+                              Review card
+                            </button>
+                          )}
+                        </div>
+                        <div className="row" style={{ gap: 4 }}>
+                          {isDone ? (
+                            <span className="badge badge-positive">Done</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => onSetCoachingStatus(item.ruleKey, 'completed')}
+                            >
+                              <Check size={13} aria-hidden="true" />
+                              Done
+                            </button>
+                          )}
                           <button
                             type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => onSetCoachingStatus(item.ruleKey, 'completed')}
+                            className="btn btn-ghost btn-icon"
+                            onClick={() => onSetCoachingStatus(item.ruleKey, 'dismissed')}
+                            aria-label={`Dismiss ${item.title}`}
+                            title="Dismiss"
                           >
-                            <Check size={13} aria-hidden="true" />
-                            Mark Done
+                            <X size={14} aria-hidden="true" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => onSetCoachingStatus(item.ruleKey, 'dismissed')}
-                          aria-label={`Dismiss ${item.title}`}
-                        >
-                          <X size={13} aria-hidden="true" />
-                          Dismiss
-                        </button>
+                        </div>
                       </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              {visibleActions.length > 3 && (
+                <div style={{ paddingTop: 12, borderTop: '1px solid var(--border-hairline)', marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="btn-link"
+                    onClick={() => setShowAllActions((v) => !v)}
+                  >
+                    {showAllActions ? 'Show fewer' : `Show all (${visibleActions.length})`}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </section>
 
-        <section className="panel" aria-label="Interactive coach chat">
+        <section className="panel" aria-label="Ask coach">
           <div className="panel-header">
-            <div>
-              <h2 className="panel-title">Coach Desk</h2>
-              <p className="panel-desc">
-                Defaults to zero-token local analysis. Connect your own API key in Vault &amp; Bank
-                Sync for open-ended LLM coaching.
-              </p>
-            </div>
-          </div>
-
-          <div className="field" style={{ marginBottom: 10 }}>
-            <label htmlFor={providerId} className="field-label">
-              Reasoning Engine
+            <h2 className="panel-title">Ask coach</h2>
+            <label htmlFor={providerId} className="sr-only">
+              Model
             </label>
             <select
               id={providerId}
-              className="select"
+              className="select select-compact"
               value={selectedProvider}
               onChange={(e) => setSelectedProvider(e.target.value)}
             >
@@ -688,57 +777,52 @@ export default function QuickAskCoach({
           <div className="chat-thread" aria-live="polite">
             {messages.map((msg) => (
               <div key={msg.id} className={`chat-bubble ${msg.role}`}>
-                {msg.role === 'assistant' && msg.provider && (
-                  <div className="chat-meta">{msg.provider}</div>
-                )}
-                <div>{renderFormattedMessage(msg.text)}</div>
+                {renderFormattedMessage(msg.text)}
               </div>
             ))}
             {chatBusy && (
-              <div className="chat-bubble assistant">
-                <div className="chat-meta">Coach</div>
-                <div className="muted">Reviewing your wallet...</div>
-              </div>
+              <div className="chat-bubble assistant muted">Thinking...</div>
             )}
             <div ref={chatEndRef} aria-hidden="true" />
           </div>
 
           <form className="chat-compose" onSubmit={handleChatSubmit}>
             <label htmlFor={chatInputId} className="sr-only">
-              Ask your reward coach
+              Ask about a purchase, credit, or card
             </label>
             <input
               id={chatInputId}
               className="input"
               type="text"
-              placeholder="Ask e.g., $140 at Whole Foods..."
+              placeholder="Ask about a purchase, credit, or card..."
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
             />
             <button type="submit" className="btn btn-primary" disabled={chatBusy || !chatInput.trim()}>
-              <Send size={15} aria-hidden="true" />
-              <span>Ask</span>
+              <Send size={14} aria-hidden="true" />
+              <span>Send</span>
             </button>
           </form>
 
-          <div className="quick-merchant-chips" style={{ marginTop: 10 }}>
-            {[
-              'Am I losing money on auto statement credits?',
-              'Which credits expire soon?',
-              'Summarize my missed rewards',
-            ].map((q) => (
-              <button
-                key={q}
-                type="button"
-                className="chip-btn"
-                disabled={chatBusy}
-                onClick={() => sendQuestion(q)}
-              >
-                <MessageSquare size={11} style={{ marginRight: 4, verticalAlign: -1 }} aria-hidden="true" />
-                {q}
-              </button>
-            ))}
-          </div>
+          {!userHasChatted && (
+            <div className="quick-chips" style={{ marginTop: 10 }}>
+              {[
+                'Am I losing money on auto statement credits?',
+                'Which credits expire soon?',
+                'Summarize my missed rewards',
+              ].map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  className="chip-btn"
+                  disabled={chatBusy}
+                  onClick={() => sendQuestion(q)}
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       </div>
     </div>

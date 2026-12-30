@@ -44,19 +44,21 @@ import {
   normalizeVaultSecrets,
 } from './lib/vaultCrypto.js';
 import { clampStr } from './components/Modal.jsx';
+import WelcomeScreen from './components/WelcomeScreen.jsx';
 import SidebarNav from './components/SidebarNav.jsx';
 import QuickAskCoach from './components/QuickAskCoach.jsx';
 import WalletView from './components/WalletView.jsx';
 import BehaviorAuditView from './components/BehaviorAuditView.jsx';
 import OffersCreditsView from './components/OffersCreditsView.jsx';
-import VaultSyncView from './components/VaultSyncView.jsx';
-import McpAgentView from './components/McpAgentView.jsx';
+import ConnectView from './components/ConnectView.jsx';
 
 const isPreviewId = (id) => typeof id === 'string' && id.startsWith('preview-');
 
 export default function App() {
   const [activeView, setActiveView] = useState('coach');
+  const [connectTab, setConnectTab] = useState('assistants');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [previewMode, setPreviewMode] = useState(false);
 
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
@@ -90,7 +92,7 @@ export default function App() {
       try {
         handleFirestoreError(err, operationType, path);
       } catch {
-        // Logged structured FirestoreErrorInfo above; suppress unhandled promise crash in UI.
+        // Structured FirestoreErrorInfo already logged; prevent unhandled promise rejection.
       }
     },
     [showToast]
@@ -111,6 +113,25 @@ export default function App() {
     setVaultPassphrase('');
     setVaultSecrets(null);
     setVaultUnlocked(false);
+  }, []);
+
+  const navigateTo = useCallback((viewId) => {
+    if (viewId === 'vault' || viewId === 'models') {
+      setActiveView('connect');
+      setConnectTab('models');
+      return;
+    }
+    if (viewId === 'banks') {
+      setActiveView('connect');
+      setConnectTab('banks');
+      return;
+    }
+    if (viewId === 'mcp' || viewId === 'assistants') {
+      setActiveView('connect');
+      setConnectTab('assistants');
+      return;
+    }
+    setActiveView(viewId);
   }, []);
 
   // Strict auth-gated real-time listeners; zero unauthenticated reads.
@@ -138,6 +159,7 @@ export default function App() {
         return;
       }
 
+      setPreviewMode(false);
       setAuthAlert(null);
       setCards([]);
       setTransactions([]);
@@ -174,11 +196,7 @@ export default function App() {
 
       try {
         const vaultSnap = await getDoc(doc(db, 'vaults', uid));
-        if (vaultSnap.exists()) {
-          setVaultMeta(vaultSnap.data());
-        } else {
-          setVaultMeta(null);
-        }
+        setVaultMeta(vaultSnap.exists() ? vaultSnap.data() : null);
       } catch (err) {
         reportFirestoreError(
           err,
@@ -200,6 +218,7 @@ export default function App() {
     setAuthAlert(null);
     try {
       const signedInUser = await signInWithGoogle();
+      setPreviewMode(false);
       showToast(`Signed in as ${signedInUser.displayName || signedInUser.email}.`);
       return signedInUser;
     } catch (err) {
@@ -220,14 +239,14 @@ export default function App() {
   const handleSignOut = useCallback(async () => {
     try {
       await signOutUser();
+      setPreviewMode(false);
       setActiveView('coach');
-      showToast('Signed out. Preview Mode restored.');
+      showToast('Signed out.');
     } catch {
       showToast('Unable to sign out right now.', 'error');
     }
   }, [showToast]);
 
-  // Deferred sign-in: never write to localStorage or pretend to save when signed out.
   const ensureAuthenticated = useCallback(async () => {
     if (auth.currentUser) return auth.currentUser;
     const signedIn = await handleSignIn();
@@ -280,21 +299,12 @@ export default function App() {
     [cards, transactions, offers]
   );
 
-  const openActionCount = useMemo(
-    () =>
-      coachingPlan.filter((item) => {
-        const status = completedActionMap.get(item.ruleKey);
-        return status !== 'completed' && status !== 'dismissed';
-      }).length,
-    [coachingPlan, completedActionMap]
-  );
-
   const activeOfferCount = useMemo(
     () => offers.filter((o) => o.status === 'active').length,
     [offers]
   );
 
-  // Strict Firestore Writers
+  // Writers
   const handleSaveCard = useCallback(
     async (cardPayload, existingId = null) => {
       const authed = await ensureAuthenticated();
@@ -319,8 +329,8 @@ export default function App() {
         });
         showToast(
           existingId && isPreviewId(existingId)
-            ? `Saved ${cardPayload.name} as a new card in your wallet.`
-            : `Added ${cardPayload.name} to your wallet.`
+            ? `Saved ${cardPayload.name} as a new card.`
+            : `Added ${cardPayload.name}.`
         );
         return docRef.id;
       } catch (err) {
@@ -341,10 +351,9 @@ export default function App() {
       const authed = await ensureAuthenticated();
       if (!authed) return false;
       if (isPreviewId(card?.id)) {
-        showToast("Signed in! Sample preview items are read-only — add your own cards or click 'Load Starter Portfolio' in My Wallet.");
+        showToast('Signed in. Sample cards are read-only — add your own cards or load sample cards.');
         return false;
       }
-
       try {
         await updateDoc(doc(db, 'cards', card.id), {
           redemptionMode: nextMode,
@@ -370,7 +379,7 @@ export default function App() {
       const authed = await ensureAuthenticated();
       if (!authed) return false;
       if (isPreviewId(card?.id)) {
-        showToast("Signed in! Sample preview items are read-only — add your own cards or click 'Load Starter Portfolio' in My Wallet.");
+        showToast('Signed in. Sample cards are read-only — add your own cards or load sample cards.');
         return false;
       }
       try {
@@ -419,7 +428,7 @@ export default function App() {
           });
         });
         await batch.commit();
-        showToast(`Added ${builtInCredits.length} recurring credits for ${cardName}.`);
+        showToast(`Added ${builtInCredits.length} credits for ${cardName}.`);
         return true;
       } catch (err) {
         reportFirestoreError(err, OperationType.WRITE, 'offers', 'Could not add built-in credits.');
@@ -569,10 +578,10 @@ export default function App() {
       });
 
       await batch.commit();
-      showToast('Loaded starter portfolio into your wallet.');
+      showToast('Sample cards loaded into your account.');
       return true;
     } catch (err) {
-      reportFirestoreError(err, OperationType.WRITE, 'cards', 'Could not load starter portfolio.');
+      reportFirestoreError(err, OperationType.WRITE, 'cards', 'Could not load sample cards.');
       return false;
     }
   }, [ensureAuthenticated, cards, showToast, reportFirestoreError]);
@@ -581,10 +590,14 @@ export default function App() {
     async (rawTx) => {
       const authed = await ensureAuthenticated();
       if (!authed) return false;
+      if (isPreviewId(rawTx?.cardId)) {
+        showToast('Signed in. Add your own cards in Cards before logging purchases.');
+        return false;
+      }
       try {
         const record = buildScoredTxRecord(authed.uid, rawTx);
         await addDoc(collection(db, 'transactions'), record);
-        showToast(`Logged ${record.merchant} purchase.`);
+        showToast(`Logged ${record.merchant}.`);
         return true;
       } catch (err) {
         reportFirestoreError(err, OperationType.CREATE, 'transactions', 'Could not log purchase.');
@@ -598,6 +611,10 @@ export default function App() {
     async (rows) => {
       const authed = await ensureAuthenticated();
       if (!authed || !rows.length) return false;
+      if (rows.some((r) => isPreviewId(r.cardId))) {
+        showToast('Signed in. Add your own cards in Cards before importing statements.');
+        return false;
+      }
       const existingExt = new Set(transactions.map((t) => t.externalId).filter(Boolean));
       const fresh = rows.filter((r) => !r.externalId || !existingExt.has(r.externalId));
       if (!fresh.length) {
@@ -614,7 +631,7 @@ export default function App() {
           });
           await batch.commit();
         }
-        showToast(`Imported ${fresh.length} transactions (${rows.length - fresh.length} duplicates skipped).`);
+        showToast(`Imported ${fresh.length} purchases (${rows.length - fresh.length} duplicates skipped).`);
         return true;
       } catch (err) {
         reportFirestoreError(err, OperationType.WRITE, 'transactions', 'Could not import CSV rows.');
@@ -629,12 +646,12 @@ export default function App() {
       const authed = await ensureAuthenticated();
       if (!authed) return false;
       if (isPreviewId(tx?.id)) {
-        showToast("Signed in! Sample preview items are read-only — add your own cards or click 'Load Starter Portfolio' in My Wallet.");
+        showToast('Signed in. Sample entries are read-only.');
         return false;
       }
       try {
         await deleteDoc(doc(db, 'transactions', tx.id));
-        showToast(`Deleted ${tx.merchant} entry.`);
+        showToast(`Deleted ${tx.merchant}.`);
         return true;
       } catch (err) {
         reportFirestoreError(
@@ -653,6 +670,10 @@ export default function App() {
     async (offerPayload) => {
       const authed = await ensureAuthenticated();
       if (!authed) return false;
+      if (isPreviewId(offerPayload?.cardId)) {
+        showToast('Signed in. Add your own cards in Cards before saving perks.');
+        return false;
+      }
       try {
         await addDoc(collection(db, 'offers'), {
           ownerId: authed.uid,
@@ -663,7 +684,7 @@ export default function App() {
         showToast(`Saved "${offerPayload.title}".`);
         return true;
       } catch (err) {
-        reportFirestoreError(err, OperationType.CREATE, 'offers', 'Could not save offer.');
+        reportFirestoreError(err, OperationType.CREATE, 'offers', 'Could not save perk.');
         return false;
       }
     },
@@ -675,7 +696,7 @@ export default function App() {
       const authed = await ensureAuthenticated();
       if (!authed) return false;
       if (isPreviewId(offer?.id)) {
-        showToast("Signed in! Sample preview items are read-only — add your own cards or click 'Load Starter Portfolio' in My Wallet.");
+        showToast('Signed in. Sample perks are read-only.');
         return false;
       }
       try {
@@ -691,7 +712,7 @@ export default function App() {
           err,
           OperationType.UPDATE,
           `offers/${offer.id}`,
-          'Could not update offer status.'
+          'Could not update perk status.'
         );
         return false;
       }
@@ -704,7 +725,7 @@ export default function App() {
       const authed = await ensureAuthenticated();
       if (!authed) return false;
       if (isPreviewId(offer?.id)) {
-        showToast("Signed in! Sample preview items are read-only — add your own cards or click 'Load Starter Portfolio' in My Wallet.");
+        showToast('Signed in. Sample perks are read-only.');
         return false;
       }
       try {
@@ -716,7 +737,7 @@ export default function App() {
           err,
           OperationType.DELETE,
           `offers/${offer.id}`,
-          'Could not delete offer.'
+          'Could not delete perk.'
         );
         return false;
       }
@@ -729,7 +750,7 @@ export default function App() {
       const authed = await ensureAuthenticated();
       if (!authed) return false;
       if (!user || String(ruleKey).includes('preview-')) {
-        showToast("Signed in! Sample preview items are read-only — add your own cards or click 'Load Starter Portfolio' in My Wallet.");
+        showToast('Signed in. Sample tips are read-only.');
         return false;
       }
       const existing = coachingActions.find((a) => a.ruleKey === ruleKey);
@@ -749,7 +770,7 @@ export default function App() {
             updatedAt: serverTimestamp(),
           });
         }
-        showToast(status === 'completed' ? 'Marked coaching action complete.' : 'Dismissed coaching action.');
+        showToast(status === 'completed' ? 'Marked done.' : 'Dismissed.');
         return true;
       } catch (err) {
         reportFirestoreError(
@@ -771,7 +792,7 @@ export default function App() {
         setVaultPassphrase('');
         setVaultSecrets(normalizeVaultSecrets(EMPTY_VAULT_SECRETS));
         setVaultUnlocked(true);
-        showToast('Session-only vault active. Secrets stay in memory only.');
+        showToast('Session vault active. Keys stay in memory only.');
         return true;
       }
 
@@ -789,7 +810,7 @@ export default function App() {
           setVaultPassphrase(passphrase);
           setVaultSecrets(normalizeVaultSecrets(decrypted));
           setVaultUnlocked(true);
-          showToast('Encrypted vault unlocked in memory.');
+          showToast('Vault unlocked in memory.');
           return true;
         }
         const initial = normalizeVaultSecrets(EMPTY_VAULT_SECRETS);
@@ -822,9 +843,7 @@ export default function App() {
     async (nextSecretsRaw) => {
       const normalized = normalizeVaultSecrets(nextSecretsRaw);
       setVaultSecrets(normalized);
-      if (vaultSessionOnly) {
-        return true;
-      }
+      if (vaultSessionOnly) return true;
       const authed = await ensureAuthenticated();
       if (!authed || !vaultPassphrase) return false;
       try {
@@ -871,26 +890,49 @@ export default function App() {
       setVaultPassphrase('');
       setVaultSecrets(null);
       setVaultUnlocked(false);
-      showToast('Encrypted vault deleted.');
+      showToast('Vault deleted.');
       return true;
     } catch (err) {
-      reportFirestoreError(err, OperationType.DELETE, `vaults/${authed.uid}`, 'Could not wipe vault.');
+      reportFirestoreError(err, OperationType.DELETE, `vaults/${authed.uid}`, 'Could not delete vault.');
       return false;
     }
   }, [ensureAuthenticated, showToast, reportFirestoreError]);
+
+  if (!authReady) {
+    return (
+      <div className="auth-loading-page">
+        <span>Loading RewardCoach...</span>
+      </div>
+    );
+  }
+
+  if (!user && !previewMode) {
+    return (
+      <WelcomeScreen
+        onSignIn={handleSignIn}
+        onEnterPreview={() => {
+          setPreviewMode(true);
+          setActiveView('coach');
+        }}
+        authLoading={authLoading}
+        authAlert={authAlert}
+        onDismissAlert={() => setAuthAlert(null)}
+      />
+    );
+  }
 
   return (
     <div className="app-shell">
       <SidebarNav
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={navigateTo}
+        onOpenVault={() => navigateTo('models')}
         mobileMenuOpen={mobileMenuOpen}
         setMobileMenuOpen={setMobileMenuOpen}
         user={user}
         vaultUnlocked={vaultUnlocked}
         vaultExists={Boolean(vaultMeta)}
         cardCount={cards.length}
-        actionCount={openActionCount}
         offerCount={activeOfferCount}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
@@ -898,16 +940,21 @@ export default function App() {
       />
 
       <div className="main-area">
-        {authReady && !user && (
-          <div className="preview-banner" role="region" aria-label="Preview mode notice">
+        {!user && previewMode && (
+          <div className="preview-banner" role="region" aria-label="Sample wallet notice">
             <div className="preview-banner-text">
-              <span className="preview-dot" aria-hidden="true" />
               <span>
-                <strong>Preview Mode</strong> — Sign in with Google to save your personal encrypted
-                wallet.
+                <strong>Sample wallet.</strong> Sign in with Google to save your own cards.
               </span>
             </div>
             <div className="banner-actions">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setPreviewMode(false)}
+              >
+                Exit sample
+              </button>
               {isEmbeddedIframe() && (
                 <a
                   href={getStandaloneUrl()}
@@ -915,13 +962,13 @@ export default function App() {
                   rel="noopener noreferrer"
                   className="btn btn-secondary btn-sm"
                 >
-                  Open in Browser to Sign In
+                  Open in Browser
                   <ExternalLink size={13} aria-hidden="true" />
                 </a>
               )}
               <button
                 type="button"
-                className="btn btn-banner"
+                className="btn btn-primary btn-sm"
                 onClick={handleSignIn}
                 disabled={authLoading}
               >
@@ -935,7 +982,7 @@ export default function App() {
           {authAlert && (
             <div className="auth-alert-banner" role="alert">
               <div className="row" style={{ gap: 8 }}>
-                <AlertCircle size={17} aria-hidden="true" />
+                <AlertCircle size={16} aria-hidden="true" />
                 <span>{authAlert.message}</span>
               </div>
               <div className="row">
@@ -946,7 +993,7 @@ export default function App() {
                     rel="noopener noreferrer"
                     className="btn btn-primary btn-sm"
                   >
-                    Open in Browser to Sign In
+                    Open in Browser
                     <ExternalLink size={13} aria-hidden="true" />
                   </a>
                 )}
@@ -970,6 +1017,7 @@ export default function App() {
               coachingPlan={coachingPlan}
               completedActionMap={completedActionMap}
               onSetCoachingStatus={handleSetCoachingStatus}
+              onLogPurchase={handleLogPurchase}
               recommendCard={recommendCard}
               inferCategory={inferCategory}
               answerQuickQuestion={answerQuickQuestion}
@@ -978,7 +1026,7 @@ export default function App() {
               user={user}
               onLoadStarterWallet={handleLoadStarterWallet}
               apiFetch={apiFetch}
-              onNavigate={setActiveView}
+              onNavigate={navigateTo}
               onToast={showToast}
             />
           )}
@@ -1022,8 +1070,11 @@ export default function App() {
             />
           )}
 
-          {activeView === 'vault' && (
-            <VaultSyncView
+          {activeView === 'connect' && (
+            <ConnectView
+              activeTab={connectTab}
+              onChangeTab={setConnectTab}
+              onNavigate={navigateTo}
               user={user}
               cards={cards}
               vaultMeta={vaultMeta}
@@ -1038,15 +1089,6 @@ export default function App() {
               apiFetch={apiFetch}
               onToast={showToast}
               onSignIn={handleSignIn}
-            />
-          )}
-
-          {activeView === 'mcp' && (
-            <McpAgentView
-              user={user}
-              apiFetch={apiFetch}
-              onSignIn={handleSignIn}
-              onToast={showToast}
             />
           )}
         </main>

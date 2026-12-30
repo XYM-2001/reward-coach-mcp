@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
+  AlertCircle,
   Pencil,
   Plus,
   Search,
@@ -8,6 +8,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  MiniCardArt,
   Modal,
   REDEMPTION_MODES,
   categoryLabel,
@@ -54,8 +55,10 @@ function cardToForm(card) {
     pointValueCents: String(card.pointValueCents ?? 1),
     pointsBalance: String(card.pointsBalance ?? 0),
     redemptionMode: card.redemptionMode || 'undecided',
-    multipliers: card.multipliers && typeof card.multipliers === 'object' ? { ...card.multipliers } : { other: 1 },
-    monthlyCaps: card.monthlyCaps && typeof card.monthlyCaps === 'object' ? { ...card.monthlyCaps } : {},
+    multipliers:
+      card.multipliers && typeof card.multipliers === 'object' ? { ...card.multipliers } : { other: 1 },
+    monthlyCaps:
+      card.monthlyCaps && typeof card.monthlyCaps === 'object' ? { ...card.monthlyCaps } : {},
     welcomeBonusActive: Boolean(wb.active),
     welcomeBonusTargetSpend: String(wb.targetSpend ?? 4000),
     welcomeBonusCurrentSpend: String(wb.spent ?? wb.currentSpend ?? 0),
@@ -256,60 +259,58 @@ export default function WalletView({
   };
 
   return (
-    <div className="stack" style={{ gap: 24 }}>
+    <div className="stack" style={{ gap: 22 }}>
       <div className="page-header">
         <div>
-          <div className="page-eyebrow">Portfolio</div>
-          <h1 className="page-title">My Wallet</h1>
+          <h1 className="page-title">Cards</h1>
           <p className="page-subtitle">
-            Track earn rates, annual fee return, point balances, welcome bonuses, and redemption
-            settings. Never enter a full card number.
+            Earn rates, point values, and redemption settings. Card numbers are never collected.
           </p>
         </div>
         <button type="button" className="btn btn-primary" onClick={openAddModal}>
-          <Plus size={16} aria-hidden="true" />
-          <span>Add Card</span>
+          <Plus size={15} aria-hidden="true" />
+          <span>Add card</span>
         </button>
       </div>
 
-      <div className="kpi-strip kpi-strip-4">
-        <div className="kpi-card">
-          <div className="kpi-label">Active Cards</div>
-          <div className="kpi-value">{cards.length}</div>
-          <div className="kpi-note">No card numbers stored</div>
+      <div className="metric-strip metric-strip-4">
+        <div className="metric-cell">
+          <div className="metric-cell-label">Cards</div>
+          <div className="metric-cell-value">{cards.length}</div>
+          <div className="metric-cell-note">No card numbers stored</div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Est. Points Value</div>
-          <div className="kpi-value sage">{formatCurrency(totalPointsValue, { decimals: 0 })}</div>
-          <div className="kpi-note">At configured ¢/pt</div>
+        <div className="metric-cell">
+          <div className="metric-cell-label">Points value</div>
+          <div className="metric-cell-value positive">{formatCurrency(totalPointsValue, { decimals: 0 })}</div>
+          <div className="metric-cell-note">At current valuations</div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Annual Fees</div>
-          <div className="kpi-value">{formatCurrency(totalAnnualFees, { decimals: 0 })}</div>
-          <div className="kpi-note">Offset via tracked credits</div>
+        <div className="metric-cell">
+          <div className="metric-cell-label">Annual fees</div>
+          <div className="metric-cell-value">{formatCurrency(totalAnnualFees, { decimals: 0 })}</div>
+          <div className="metric-cell-note">Offset via tracked credits</div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Redemption Alerts</div>
-          <div className={`kpi-value ${autoCreditWarnings > 0 ? 'crimson' : 'sage'}`}>
+        <div className="metric-cell">
+          <div className="metric-cell-label">Alerts</div>
+          <div className={`metric-cell-value ${autoCreditWarnings > 0 ? 'danger' : 'positive'}`}>
             {autoCreditWarnings}
           </div>
-          <div className="kpi-note">
-            {autoCreditWarnings > 0 ? 'Auto-credit leaks active' : 'No auto-credit leaks'}
+          <div className="metric-cell-note">
+            {autoCreditWarnings > 0 ? 'Auto-credit leaks' : 'All healthy'}
           </div>
         </div>
       </div>
 
       {cards.length === 0 ? (
         <div className="empty-state">
-          <h3>Your wallet is empty</h3>
-          <p className="small">Add cards from our library of 25+ major US rewards cards.</p>
+          <h3>No cards yet</h3>
+          <p className="small">Add cards from our library of {catalog.length} major US rewards cards.</p>
           <div className="row" style={{ justifyContent: 'center', marginTop: 12 }}>
             <button type="button" className="btn btn-primary" onClick={openAddModal}>
-              <Plus size={15} /> Add First Card
+              <Plus size={14} /> Add first card
             </button>
             {user && onLoadStarterWallet && (
               <button type="button" className="btn btn-secondary" onClick={onLoadStarterWallet}>
-                Load Starter Portfolio
+                Load sample cards
               </button>
             )}
           </div>
@@ -318,8 +319,7 @@ export default function WalletView({
         <div className="wallet-grid">
           {cards.map((card) => {
             const transferable = isTransferableCurrency(card.rewardCurrency, card.transferPartners);
-            const hasAutoLeak =
-              transferable && card.redemptionMode === 'auto_statement_credit';
+            const hasAutoLeak = transferable && card.redemptionMode === 'auto_statement_credit';
             const matchedCatalog = catalog.find(
               (cat) =>
                 (card.catalogId && cat.catalogId === card.catalogId) ||
@@ -334,7 +334,6 @@ export default function WalletView({
             const estValue =
               ((Number(card.pointsBalance) || 0) * (Number(card.pointValueCents) || 1)) / 100;
             const annualCredits = creditsByCard.get(card.id) || 0;
-            const feeNet = annualCredits - (Number(card.annualFee) || 0);
             const wb = card.welcomeBonus || {};
             const wbSpent = Number(wb.spent ?? wb.currentSpend ?? 0);
             const wbPct =
@@ -343,23 +342,30 @@ export default function WalletView({
                 : 0;
             const selectId = `redeem-${card.id}`;
 
+            const multEntries = Object.entries(card.multipliers || {});
+            const baseRate = Number(card.multipliers?.other ?? 1);
+            const bonusEntries = multEntries
+              .filter(([cat, mult]) => cat !== 'other' && Number(mult) > baseRate)
+              .sort((a, b) => Number(b[1]) - Number(a[1]))
+              .slice(0, 5);
+
             return (
-              <article
-                key={card.id}
-                className={`credit-card-panel ${hasAutoLeak ? 'leak-warning' : ''}`}
-              >
+              <article key={card.id} className="credit-card-panel">
                 <div className="card-header-row">
-                  <div>
-                    <div className="card-issuer-tag">
-                      {card.issuer || 'Issuer'} · {card.network || 'Card'}
-                      {card.last4 ? ` · •••• ${card.last4}` : ''}
+                  <div className="card-title-group">
+                    <MiniCardArt card={card} size="md" />
+                    <div style={{ minWidth: 0 }}>
+                      <h2 className="card-name">{card.name}</h2>
+                      <div className="card-issuer-tag">
+                        {card.issuer || 'Issuer'} · {card.network || 'Card'}
+                        {card.last4 ? ` · •••• ${card.last4}` : ''}
+                      </div>
                     </div>
-                    <h2 className="card-name">{card.name}</h2>
                   </div>
-                  <div className="row" style={{ gap: 4 }}>
+                  <div className="row" style={{ gap: 2, flexWrap: 'nowrap', flexShrink: 0 }}>
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm"
+                      className="btn btn-ghost btn-icon"
                       onClick={() => openEditModal(card)}
                       aria-label={`Edit ${card.name}`}
                     >
@@ -367,7 +373,7 @@ export default function WalletView({
                     </button>
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm"
+                      className="btn btn-ghost btn-icon"
                       onClick={() => onDeleteCard(card)}
                       aria-label={`Delete ${card.name}`}
                     >
@@ -377,41 +383,50 @@ export default function WalletView({
                 </div>
 
                 <div className="multiplier-row">
-                  {Object.entries(card.multipliers || {})
-                    .sort((a, b) => Number(b[1]) - Number(a[1]))
-                    .slice(0, 6)
-                    .map(([cat, mult]) => (
-                      <span key={cat} className="mult-pill">
-                        {mult}x {categoryLabel(cat, categories)}
-                      </span>
-                    ))}
+                  {bonusEntries.length > 0 ? (
+                    <>
+                      {bonusEntries.map(([cat, mult]) => (
+                        <span key={cat} className="mult-pill">
+                          {mult}x {categoryLabel(cat, categories)}
+                        </span>
+                      ))}
+                      <span className="small muted num">{baseRate}x everywhere else</span>
+                    </>
+                  ) : (
+                    <span className="mult-pill">{baseRate}x everywhere</span>
+                  )}
                 </div>
 
                 <div className="card-stats-grid">
                   <div>
                     <div className="metric-label">Balance</div>
-                    <div className="mono" style={{ fontWeight: 600 }}>
+                    <div className="num" style={{ fontWeight: 600, fontSize: 15 }}>
                       {formatNumber(card.pointsBalance)}
                     </div>
-                    <div className="small muted">~{formatCurrency(estValue, { decimals: 0 })}</div>
+                    <div className="small muted num">~{formatCurrency(estValue, { decimals: 0 })}</div>
                   </div>
                   <div>
-                    <div className="metric-label">Valuation</div>
-                    <div className="mono" style={{ fontWeight: 600 }}>
+                    <div className="metric-label">Point value</div>
+                    <div className="num" style={{ fontWeight: 600, fontSize: 15 }}>
                       {(Number(card.pointValueCents) || 1).toFixed(1)}¢/pt
                     </div>
-                    <div className="small muted" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    <div
+                      className="small muted"
+                      style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                    >
                       {card.rewardCurrency}
                     </div>
                   </div>
                   <div>
-                    <div className="metric-label">Annual Fee</div>
-                    <div className="mono" style={{ fontWeight: 600 }}>
+                    <div className="metric-label">Annual fee</div>
+                    <div className="num" style={{ fontWeight: 600, fontSize: 15 }}>
                       {formatCurrency(card.annualFee, { decimals: 0 })}
                     </div>
-                    <div className={`small mono ${feeNet >= 0 ? 'sage' : 'muted'}`}>
+                    <div className={`small num ${annualCredits >= card.annualFee && card.annualFee > 0 ? 'positive' : 'muted'}`}>
                       {card.annualFee > 0
-                        ? `${annualCredits > 0 ? `${formatCurrency(annualCredits, { decimals: 0 })} credits` : 'Track credits'}`
+                        ? annualCredits > 0
+                          ? `${formatCurrency(annualCredits, { decimals: 0 })} credits`
+                          : 'Track credits'
                         : 'No fee'}
                     </div>
                   </div>
@@ -419,7 +434,7 @@ export default function WalletView({
 
                 <div className="field">
                   <label htmlFor={selectId} className="field-label">
-                    Redemption Mode
+                    Redemption mode
                   </label>
                   <select
                     id={selectId}
@@ -436,31 +451,40 @@ export default function WalletView({
                 </div>
 
                 {hasAutoLeak && (
-                  <div className="inline-warning" role="alert">
-                    <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+                  <div className="inline-notice" role="alert">
+                    <div className="inline-notice-row">
+                      <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                      <div>
+                        {card.rewardCurrency} is set to auto statement credit (~1.0¢/pt). Turn off
+                        auto-redeem in your issuer portal to preserve{' '}
+                        <strong>{potentialCpp.toFixed(1)}¢/pt+</strong> with transfer partners.
+                      </div>
+                    </div>
                     <div>
-                      <strong>Redemption value leak:</strong> {card.rewardCurrency} is set to Auto
-                      Statement Credit (~1.0¢/pt or less). Switch off auto-redeem in your issuer
-                      portal to preserve{' '}
-                      <strong>{potentialCpp.toFixed(1)}¢/pt+</strong> value
-                      with transfer partners.
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => onUpdateRedemptionMode(card, 'transfer_partners')}
+                      >
+                        Switch to Transfer Partners
+                      </button>
                     </div>
                   </div>
                 )}
 
                 {wb.active && wb.targetSpend > 0 && (
-                  <div className="panel-subtle" style={{ padding: '12px 14px' }}>
+                  <div>
                     <div className="row-between small">
-                      <span style={{ fontWeight: 600, color: 'var(--brand-primary)' }}>
+                      <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>
                         Welcome bonus progress
                       </span>
-                      <span className="mono">
+                      <span className="num" style={{ fontWeight: 500 }}>
                         {formatCurrency(wbSpent, { decimals: 0 })} /{' '}
                         {formatCurrency(wb.targetSpend, { decimals: 0 })} ({wbPct}%)
                       </span>
                     </div>
                     <div className="progress-track">
-                      <div className="progress-fill gold" style={{ width: `${wbPct}%` }} />
+                      <div className="progress-fill" style={{ width: `${wbPct}%` }} />
                     </div>
                   </div>
                 )}
@@ -473,9 +497,9 @@ export default function WalletView({
       <Modal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editingCardId ? 'Edit Card' : 'Add Card to Wallet'}
-        subtitle="Select from 25+ major US rewards cards or customize your own terms."
-        maxWidth={680}
+        title={editingCardId ? 'Edit card' : 'Add card'}
+        subtitle="Pick from our US card library or customize your terms."
+        maxWidth={660}
         footer={
           <>
             <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)}>
@@ -487,42 +511,41 @@ export default function WalletView({
               className="btn btn-primary"
               disabled={saving || !form.name.trim()}
             >
-              {saving ? 'Saving...' : editingCardId ? 'Save Changes' : 'Add Card'}
+              {saving ? 'Saving...' : editingCardId ? 'Save changes' : 'Add card'}
             </button>
           </>
         }
       >
         <div className="stack">
-          <div className="panel-subtle row" style={{ padding: '10px 14px', gap: 10 }}>
-            <ShieldCheck size={17} style={{ color: 'var(--status-sage)', flexShrink: 0 }} aria-hidden="true" />
-            <span className="small secondary">
-              <strong>Privacy first:</strong> Never enter a card number, CVV, or login here. Optional
-              last 4 digits are used strictly for visual labels.
-            </span>
+          <div className="row small secondary" style={{ gap: 8 }}>
+            <ShieldCheck size={15} style={{ color: 'var(--status-positive)', flexShrink: 0 }} aria-hidden="true" />
+            <span>Never enter a card number, CVV, or bank login. Last 4 digits are optional labels only.</span>
           </div>
 
           {!editingCardId && (
             <div className="stack-sm">
               <label htmlFor={searchId} className="field-label">
-                Search Card Library ({catalog.length} cards)
+                Search card library ({catalog.length})
               </label>
               <div style={{ position: 'relative' }}>
                 <Search
-                  size={15}
+                  size={14}
                   style={{
                     position: 'absolute',
                     left: 11,
-                    top: 12,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
                     color: 'var(--text-muted)',
+                    pointerEvents: 'none',
                   }}
                   aria-hidden="true"
                 />
                 <input
                   id={searchId}
                   className="input"
-                  style={{ paddingLeft: 34 }}
+                  style={{ paddingLeft: 32 }}
                   type="text"
-                  placeholder="Search Chase, Amex, Capital One, Citi, Bilt..."
+                  placeholder="Chase, Amex, Capital One, Citi, Bilt..."
                   value={catalogSearch}
                   onChange={(e) => setCatalogSearch(e.target.value)}
                 />
@@ -535,13 +558,16 @@ export default function WalletView({
                     className={`catalog-item ${selectedCatalogId === cat.catalogId ? 'selected' : ''}`}
                     onClick={() => applyCatalogCard(cat)}
                   >
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 13.5 }}>{cat.name}</div>
-                      <div className="small muted">
-                        {cat.issuer} · {cat.rewardCurrency} · {cat.pointValueCents}¢/pt
+                    <div className="row" style={{ gap: 10, flexWrap: 'nowrap', minWidth: 0 }}>
+                      <MiniCardArt card={cat} size="sm" />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 500, fontSize: 13.5 }}>{cat.name}</div>
+                        <div className="small muted">
+                          {cat.issuer} · {cat.rewardCurrency} · {cat.pointValueCents}¢/pt
+                        </div>
                       </div>
                     </div>
-                    <span className="mono small muted">
+                    <span className="num small muted" style={{ flexShrink: 0 }}>
                       ${cat.annualFee}/yr
                     </span>
                   </button>
@@ -554,7 +580,7 @@ export default function WalletView({
             <div className="form-grid-2">
               <div className="field">
                 <label htmlFor="card-name-in" className="field-label">
-                  Card Name *
+                  Card name *
                 </label>
                 <input
                   id="card-name-in"
@@ -600,11 +626,11 @@ export default function WalletView({
               </div>
               <div className="field">
                 <label htmlFor="card-last4-in" className="field-label">
-                  Optional Last 4 (Label)
+                  Last 4 (optional)
                 </label>
                 <input
                   id="card-last4-in"
-                  className="input mono"
+                  className="input num"
                   maxLength={4}
                   inputMode="numeric"
                   placeholder="1234"
@@ -616,11 +642,11 @@ export default function WalletView({
               </div>
               <div className="field">
                 <label htmlFor="card-fee-in" className="field-label">
-                  Annual Fee ($)
+                  Annual fee ($)
                 </label>
                 <input
                   id="card-fee-in"
-                  className="input mono"
+                  className="input num"
                   type="number"
                   min="0"
                   max="50000"
@@ -633,7 +659,7 @@ export default function WalletView({
             <div className="form-grid-3">
               <div className="field">
                 <label htmlFor="card-curr-in" className="field-label">
-                  Reward Currency
+                  Currency
                 </label>
                 <input
                   id="card-curr-in"
@@ -645,11 +671,11 @@ export default function WalletView({
               </div>
               <div className="field">
                 <label htmlFor="card-cpp-in" className="field-label">
-                  Point Value (¢/pt)
+                  Point value (¢/pt)
                 </label>
                 <input
                   id="card-cpp-in"
-                  className="input mono"
+                  className="input num"
                   type="number"
                   min="0.1"
                   max="20"
@@ -660,11 +686,11 @@ export default function WalletView({
               </div>
               <div className="field">
                 <label htmlFor="card-bal-in" className="field-label">
-                  Points Balance
+                  Points balance
                 </label>
                 <input
                   id="card-bal-in"
-                  className="input mono"
+                  className="input num"
                   type="number"
                   min="0"
                   value={form.pointsBalance}
@@ -675,7 +701,7 @@ export default function WalletView({
 
             <div className="field">
               <label htmlFor="card-redeem-in" className="field-label">
-                Redemption Mode
+                Redemption mode
               </label>
               <select
                 id="card-redeem-in"
@@ -692,10 +718,14 @@ export default function WalletView({
             </div>
 
             <div className="stack-sm">
-              <span className="field-label">Earn Multipliers</span>
-              <div className="row">
+              <span className="field-label">Earn multipliers</span>
+              <div className="row" style={{ gap: 6 }}>
                 {Object.entries(form.multipliers).map(([cat, mult]) => (
-                  <span key={cat} className="mult-pill" style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                  <span
+                    key={cat}
+                    className="mult-pill"
+                    style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}
+                  >
                     {mult}x {categoryLabel(cat, categories)}
                     <button
                       type="button"
@@ -723,8 +753,8 @@ export default function WalletView({
                   ))}
                 </select>
                 <input
-                  className="input mono"
-                  style={{ maxWidth: 90 }}
+                  className="input num"
+                  style={{ maxWidth: 88 }}
                   type="number"
                   min="0.5"
                   max="20"
@@ -734,12 +764,15 @@ export default function WalletView({
                   aria-label="Multiplier rate"
                 />
                 <button type="button" className="btn btn-secondary btn-sm" onClick={addMultiplier}>
-                  Add Rate
+                  Add rate
                 </button>
               </div>
             </div>
 
-            <label className={`toggle-pill ${form.welcomeBonusActive ? 'active' : ''}`} style={{ alignSelf: 'flex-start' }}>
+            <label
+              className={`toggle-pill ${form.welcomeBonusActive ? 'active' : ''}`}
+              style={{ alignSelf: 'flex-start' }}
+            >
               <input
                 type="checkbox"
                 checked={form.welcomeBonusActive}
@@ -752,11 +785,11 @@ export default function WalletView({
               <div className="form-grid-3">
                 <div className="field">
                   <label htmlFor="wb-target" className="field-label">
-                    Target Spend ($)
+                    Target spend ($)
                   </label>
                   <input
                     id="wb-target"
-                    className="input mono"
+                    className="input num"
                     type="number"
                     min="0"
                     value={form.welcomeBonusTargetSpend}
@@ -765,11 +798,11 @@ export default function WalletView({
                 </div>
                 <div className="field">
                   <label htmlFor="wb-curr" className="field-label">
-                    Current Spend ($)
+                    Current spend ($)
                   </label>
                   <input
                     id="wb-curr"
-                    className="input mono"
+                    className="input num"
                     type="number"
                     min="0"
                     value={form.welcomeBonusCurrentSpend}
@@ -778,11 +811,11 @@ export default function WalletView({
                 </div>
                 <div className="field">
                   <label htmlFor="wb-val" className="field-label">
-                    Est. Bonus Value ($)
+                    Bonus value ($)
                   </label>
                   <input
                     id="wb-val"
-                    className="input mono"
+                    className="input num"
                     type="number"
                     min="0"
                     value={form.welcomeBonusRewardValue}
@@ -799,7 +832,7 @@ export default function WalletView({
                   checked={form.seedBuiltInCredits}
                   onChange={(e) => setForm((p) => ({ ...p, seedBuiltInCredits: e.target.checked }))}
                 />
-                <span>Auto-add {form.builtInCredits.length} built-in recurring statement credits</span>
+                <span>Include {form.builtInCredits.length} built-in statement credits</span>
               </label>
             )}
 
@@ -813,7 +846,7 @@ export default function WalletView({
                 maxLength={500}
                 value={form.notes}
                 onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
-                placeholder="e.g., Keeper card — downgrade check next spring"
+                placeholder="Optional reminder, e.g. check renewal fee next spring"
               />
             </div>
           </form>
