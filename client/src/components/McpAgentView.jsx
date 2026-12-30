@@ -58,8 +58,8 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
   const handleGenerate = async (e) => {
     e.preventDefault();
     if (!user) {
-      await onSignIn();
-      return;
+      const authed = await onSignIn();
+      if (!authed) return;
     }
     if (!label.trim()) return;
     setCreating(true);

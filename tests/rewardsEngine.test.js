@@ -519,4 +519,102 @@ describe('parseBankCsv', () => {
     assert.notEqual(generic[0].externalId, generic[1].externalId);
     assert.equal(generic[0].category, 'streaming');
   });
+
+  it('returns empty arrays for invalid, header-only, or payment-only CSVs', () => {
+    assert.deepEqual(parseBankCsv('foo,bar\nhello,world'), []);
+    assert.deepEqual(parseBankCsv('Date,Description,Amount'), []);
+    assert.deepEqual(parseBankCsv('Date,Description,Amount\n2026-12-10,AUTOPAY PAYMENT - THANK YOU,-300.00'), []);
+  });
+});
+
+describe('E2E regression checks', () => {
+  it('extracts merchant names accurately even with leading apostrophes and punctuation', () => {
+    const res = answerQuickQuestion({
+      question: "I'm spending $140 at Whole Foods",
+      cards: BASE_CARDS,
+      transactions: [],
+      offers: [],
+    });
+    assert.equal(res.intent, 'recommend');
+    assert.equal(res.recommendation.amount, 140);
+    assert.equal(res.recommendation.inferredCategory, 'groceries');
+    assert.match(res.answer, /at Whole Foods for \$140\.00/);
+  });
+
+  it('routes category-only queries and card queries mentioning offers to recommend', () => {
+    const dinner = answerQuickQuestion({
+      question: "I'm going to dinner for $80, which card should I use?",
+      cards: BASE_CARDS,
+      transactions: [],
+      offers: [],
+    });
+    assert.equal(dinner.intent, 'recommend');
+    assert.equal(dinner.recommendation.inferredCategory, 'dining');
+    assert.equal(dinner.recommendation.best.cardId, 'card-gold');
+
+    const withOffer = answerQuickQuestion({
+      question: 'Which card should I use at Whole Foods with my offer?',
+      cards: BASE_CARDS,
+      transactions: [],
+      offers: [
+        {
+          id: 'wf-off',
+          cardId: 'card-csp',
+          kind: 'merchant_offer',
+          title: 'Whole Foods $15 back',
+          merchant: 'Whole Foods',
+          category: 'groceries',
+          rewardType: 'flat_credit',
+          rewardAmount: 15,
+          minSpend: 40,
+          maxReward: 15,
+          usedAmount: 0,
+          expiresAt: '2027-01-30',
+          status: 'active',
+        },
+      ],
+    });
+    assert.equal(withOffer.intent, 'recommend');
+    assert.equal(withOffer.recommendation.best.cardId, 'card-csp');
+  });
+
+  it('sorts topCategories by spentUsd descending and aligns Bonus focus coaching text', () => {
+    const txs = [
+      { id: '1', cardId: 'card-dc', merchant: 'Marriott', category: 'hotels', amount: 310, date: '2026-12-10' },
+      { id: '2', cardId: 'card-dc', merchant: 'CVS Pharmacy', category: 'drugstores', amount: 36, date: '2026-12-11' },
+    ];
+    const audit = auditTransactions({ cards: BASE_CARDS, transactions: txs, offers: [] });
+    assert.equal(audit.topCategories[0].category, 'hotels');
+    assert.equal(audit.topCategories[0].spentUsd, 310);
+
+    const cardsWithBonus = [
+      {
+        ...BASE_CARDS[1],
+        welcomeBonus: { active: true, targetSpend: 4000, spent: 1000, bonusValueUsd: 900, deadline: '2027-02-01' },
+      },
+    ];
+    const plan = buildCoachingPlan({ cards: cardsWithBonus, transactions: [], offers: [] });
+    const bonusItem = plan.find((p) => p.category === 'welcome_bonus');
+    assert.ok(bonusItem);
+    assert.ok(bonusItem.actionSteps.some((s) => s.includes('"Bonus focus"') && s.includes('Quick Ask & Coach')));
+  });
+
+  it('encrypts and decrypts vault payloads with AES-256-GCM and rejects wrong passphrases', async () => {
+    const { EMPTY_VAULT_SECRETS, encryptVault, decryptVault } = await import('../client/src/lib/vaultCrypto.js');
+    const payload = {
+      ...EMPTY_VAULT_SECRETS,
+      llm: {
+        ...EMPTY_VAULT_SECRETS.llm,
+        gemini: { apiKey: 'test-placeholder-value', model: 'gemini-helium' },
+      },
+    };
+    const envelope = await encryptVault(payload, 'correct-horse-battery');
+    assert.equal(envelope.version, 1);
+    assert.ok(envelope.salt && envelope.iv && envelope.ciphertext);
+
+    const decrypted = await decryptVault(envelope, 'correct-horse-battery');
+    assert.equal(decrypted.llm.gemini.apiKey, 'test-placeholder-value');
+
+    await assert.rejects(() => decryptVault(envelope, 'wrong-passphrase-123'));
+  });
 });

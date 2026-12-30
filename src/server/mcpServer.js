@@ -10,12 +10,12 @@ import {
   recommendCard,
 } from '../shared/rewardsEngine.js';
 
-async function loadOwnerData(ownerId) {
+async function loadOwnerData(ownerId, db = adminDb) {
   const [cardsSnap, txsSnap, offersSnap, actionsSnap] = await Promise.all([
-    adminDb.collection('cards').where('ownerId', '==', ownerId).get(),
-    adminDb.collection('transactions').where('ownerId', '==', ownerId).get(),
-    adminDb.collection('offers').where('ownerId', '==', ownerId).get(),
-    adminDb.collection('coachingActions').where('ownerId', '==', ownerId).get(),
+    db.collection('cards').where('ownerId', '==', ownerId).get(),
+    db.collection('transactions').where('ownerId', '==', ownerId).get(),
+    db.collection('offers').where('ownerId', '==', ownerId).get(),
+    db.collection('coachingActions').where('ownerId', '==', ownerId).get(),
   ]);
 
   const cards = cardsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -28,6 +28,15 @@ async function loadOwnerData(ownerId) {
     .filter(Boolean);
 
   return { cards, transactions, offers, completedKeys };
+}
+
+function findWalletCard(cards, cardIdOrName) {
+  const target = String(cardIdOrName || '').trim();
+  if (!target) return null;
+  const exact = cards.find((c) => c.id === target);
+  if (exact) return exact;
+  const lower = target.toLowerCase();
+  return cards.find((c) => String(c.name || '').trim().toLowerCase() === lower) || null;
 }
 
 function jsonContent(payload) {
@@ -52,7 +61,7 @@ function filterTransactionsByDays(transactions, daysBack) {
 /**
  * Create a stateless McpServer instance scoped strictly to the authenticated ownerId and scopes.
  */
-function buildMcpServer({ ownerId, scopes }) {
+function buildMcpServer({ ownerId, scopes, db = adminDb }) {
   const hasWrite = Array.isArray(scopes) && scopes.includes('write');
   const server = new McpServer({
     name: 'reward-coach-mcp',
@@ -69,7 +78,7 @@ function buildMcpServer({ ownerId, scopes }) {
       prioritizeWelcomeBonus: z.boolean().optional().default(false).describe('Boost cards with active remaining welcome bonus spend'),
     },
     async ({ merchant = '', category = '', amount = 50, prioritizeWelcomeBonus = false }) => {
-      const { cards, transactions, offers } = await loadOwnerData(ownerId);
+      const { cards, transactions, offers } = await loadOwnerData(ownerId, db);
       const result = recommendCard({
         cards,
         offers,
@@ -88,7 +97,7 @@ function buildMcpServer({ ownerId, scopes }) {
     'Return the user credit card wallet summary including multipliers, points balances, redemption modes, annual fees, and welcome bonus status.',
     {},
     async () => {
-      const { cards, offers } = await loadOwnerData(ownerId);
+      const { cards, offers } = await loadOwnerData(ownerId, db);
       const summary = cards.map((c) => ({
         id: c.id,
         name: c.name,
@@ -120,7 +129,7 @@ function buildMcpServer({ ownerId, scopes }) {
       includeCompleted: z.boolean().optional().default(false).describe('Include rules already marked completed/dismissed'),
     },
     async ({ includeCompleted = false }) => {
-      const { cards, transactions, offers, completedKeys } = await loadOwnerData(ownerId);
+      const { cards, transactions, offers, completedKeys } = await loadOwnerData(ownerId, db);
       const plan = buildCoachingPlan({
         cards,
         transactions,
@@ -138,7 +147,7 @@ function buildMcpServer({ ownerId, scopes }) {
       daysBack: z.number().int().positive().max(730).optional().describe('Optional lookback window in days'),
     },
     async ({ daysBack }) => {
-      const { cards, transactions, offers } = await loadOwnerData(ownerId);
+      const { cards, transactions, offers } = await loadOwnerData(ownerId, db);
       const filtered = filterTransactionsByDays(transactions, daysBack);
       const audit = auditTransactions({ cards, transactions: filtered, offers });
       return jsonContent({
@@ -162,7 +171,7 @@ function buildMcpServer({ ownerId, scopes }) {
       daysBack: z.number().int().positive().max(730).optional().describe('Optional lookback window in days'),
     },
     async ({ daysBack }) => {
-      const { cards, transactions, offers } = await loadOwnerData(ownerId);
+      const { cards, transactions, offers } = await loadOwnerData(ownerId, db);
       const filtered = filterTransactionsByDays(transactions, daysBack);
       const audit = auditTransactions({ cards, transactions: filtered, offers });
       return jsonContent({
@@ -183,7 +192,7 @@ function buildMcpServer({ ownerId, scopes }) {
       includeInactive: z.boolean().optional().default(false).describe('Include used or expired offers/credits'),
     },
     async ({ includeInactive = false }) => {
-      const { offers } = await loadOwnerData(ownerId);
+      const { offers } = await loadOwnerData(ownerId, db);
       const filtered = includeInactive
         ? offers
         : offers.filter((o) => !o.status || o.status === 'active');
@@ -195,7 +204,7 @@ function buildMcpServer({ ownerId, scopes }) {
     'log_purchase',
     'Log a new credit card purchase into the user transaction history and calculate whether a better card existed. Requires write scope.',
     {
-      cardId: z.string().min(1).describe('ID of the wallet card used'),
+      cardId: z.string().min(1).describe('ID or exact name of the wallet card used'),
       merchant: z.string().min(1).describe('Merchant name'),
       amount: z.number().positive().describe('Purchase amount in USD'),
       category: z.string().optional().describe('Optional category override'),
@@ -206,8 +215,8 @@ function buildMcpServer({ ownerId, scopes }) {
         return errorContent('Write scope required: this MCP token is read-only.');
       }
 
-      const { cards, transactions, offers } = await loadOwnerData(ownerId);
-      const card = cards.find((c) => c.id === cardId);
+      const { cards, transactions, offers } = await loadOwnerData(ownerId, db);
+      const card = findWalletCard(cards, cardId);
       if (!card) {
         return errorContent(`Card "${cardId}" not found in your wallet.`);
       }
@@ -223,7 +232,7 @@ function buildMcpServer({ ownerId, scopes }) {
         amount,
       });
 
-      const actual = rec.recommendations.find((r) => r.cardId === cardId);
+      const actual = rec.recommendations.find((r) => r.cardId === card.id);
       const optimal = rec.best || actual;
       const earnedValueUsd = actual?.totalValueUsd || 0;
       const optimalValueUsd = Math.max(optimal?.totalValueUsd || 0, earnedValueUsd);
@@ -232,7 +241,7 @@ function buildMcpServer({ ownerId, scopes }) {
 
       const newTx = {
         ownerId,
-        cardId,
+        cardId: card.id,
         cardName: card.name || '',
         merchant: merchant.trim().slice(0, 160),
         category: rec.inferredCategory,
@@ -241,14 +250,14 @@ function buildMcpServer({ ownerId, scopes }) {
         source: 'manual',
         externalId: `mcp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
         earnedValueUsd,
-        optimalCardId: optimal?.cardId || cardId,
+        optimalCardId: optimal?.cardId || card.id,
         optimalCardName: optimal?.cardName || card.name || '',
         optimalValueUsd,
         missedValueUsd,
         createdAt: nowTs,
       };
 
-      const ref = await adminDb.collection('transactions').add(newTx);
+      const ref = await db.collection('transactions').add(newTx);
       return jsonContent({ id: ref.id, ...newTx, createdAt: nowTs.toDate().toISOString() });
     },
   );
@@ -258,7 +267,7 @@ function buildMcpServer({ ownerId, scopes }) {
     'Add a new merchant offer / recurring credit or update an existing one owned by the user. Requires write scope.',
     {
       id: z.string().optional().describe('Existing offer document ID to update'),
-      cardId: z.string().min(1).describe('ID of the wallet card this offer belongs to'),
+      cardId: z.string().min(1).describe('ID or exact name of the wallet card this offer belongs to'),
       kind: z.enum(['merchant_offer', 'recurring_credit']).default('merchant_offer'),
       title: z.string().min(1).max(140).describe('Short offer title'),
       merchant: z.string().max(120).optional().default(''),
@@ -277,16 +286,25 @@ function buildMcpServer({ ownerId, scopes }) {
         return errorContent('Write scope required: this MCP token is read-only.');
       }
 
-      const cardSnap = await adminDb.collection('cards').doc(args.cardId).get();
-      if (!cardSnap.exists || cardSnap.data()?.ownerId !== ownerId) {
+      let resolvedCard = null;
+      const cardSnap = await db.collection('cards').doc(args.cardId).get();
+      if (cardSnap.exists && cardSnap.data()?.ownerId === ownerId) {
+        resolvedCard = { id: cardSnap.id, ...cardSnap.data() };
+      } else {
+        const cardsSnap = await db.collection('cards').where('ownerId', '==', ownerId).get();
+        const ownerCards = cardsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        resolvedCard = findWalletCard(ownerCards, args.cardId);
+      }
+
+      if (!resolvedCard) {
         return errorContent(`Card "${args.cardId}" not found in your wallet.`);
       }
 
       const nowTs = Timestamp.now();
       const record = {
         ownerId,
-        cardId: args.cardId,
-        cardName: String(cardSnap.data()?.name || '').slice(0, 100),
+        cardId: resolvedCard.id,
+        cardName: String(resolvedCard.name || '').slice(0, 100),
         kind: args.kind,
         title: args.title.trim(),
         merchant: args.merchant.trim(),
@@ -303,7 +321,7 @@ function buildMcpServer({ ownerId, scopes }) {
       };
 
       if (args.id) {
-        const ref = adminDb.collection('offers').doc(args.id);
+        const ref = db.collection('offers').doc(args.id);
         const existing = await ref.get();
         if (!existing.exists || existing.data()?.ownerId !== ownerId) {
           return errorContent(`Offer "${args.id}" not found or not owned by you.`);
@@ -312,7 +330,7 @@ function buildMcpServer({ ownerId, scopes }) {
         return jsonContent({ id: ref.id, updated: true, ...record, updatedAt: nowTs.toDate().toISOString() });
       }
 
-      const ref = await adminDb.collection('offers').add({ ...record, createdAt: nowTs });
+      const ref = await db.collection('offers').add({ ...record, createdAt: nowTs });
       return jsonContent({
         id: ref.id,
         created: true,
@@ -329,8 +347,8 @@ function buildMcpServer({ ownerId, scopes }) {
 /**
  * Handle a stateless Streamable HTTP MCP POST request with per-request server + transport lifecycle.
  */
-export async function handleMcpRequest(req, res, auth) {
-  const server = buildMcpServer(auth);
+export async function handleMcpRequest(req, res, auth, { db = adminDb } = {}) {
+  const server = buildMcpServer({ ...auth, db });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
   });

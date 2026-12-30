@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import {
   Compass,
   CreditCard,
@@ -36,6 +37,15 @@ export default function SidebarNav({
   onSignOut,
   authLoading,
 }) {
+  useEffect(() => {
+    if (!mobileMenuOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen, setMobileMenuOpen]);
+
   const getBadge = (id) => {
     if (id === 'coach' && actionCount > 0) return actionCount;
     if (id === 'wallet' && cardCount > 0) return cardCount;
@@ -48,12 +58,12 @@ export default function SidebarNav({
     setMobileMenuOpen(false);
   };
 
-  const mobileTabs = NAV_ITEMS.slice(0, 5);
+  const mobileTabs = NAV_ITEMS;
 
   return (
     <>
       <header className="mobile-topbar">
-        <div className="row" style={{ gap: 10 }}>
+        <div className="row" style={{ gap: 10, flexWrap: 'nowrap' }}>
           <div className="brand-monogram" style={{ width: 32, height: 32, fontSize: 18 }}>
             R
           </div>
@@ -63,7 +73,7 @@ export default function SidebarNav({
             </div>
           </div>
         </div>
-        <div className="row" style={{ gap: 8 }}>
+        <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
           {!user && (
             <button
               type="button"
@@ -97,10 +107,18 @@ export default function SidebarNav({
           <div className="brand-monogram" aria-hidden="true">
             R
           </div>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <div className="brand-title">RewardCoach</div>
             <div className="brand-subtitle">Private Card Desk</div>
           </div>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm mobile-drawer-close"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label="Close navigation menu"
+          >
+            <X size={18} />
+          </button>
         </div>
 
         <div className="nav-section-label">Workspace</div>
@@ -141,7 +159,7 @@ export default function SidebarNav({
                 ? 'Vault unlocked (session)'
                 : vaultExists
                   ? 'Vault locked — click to unlock'
-                  : 'Encrypted vault ready'}
+                  : 'Vault not set up'}
             </span>
           </button>
 

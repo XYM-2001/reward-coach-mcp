@@ -52,6 +52,8 @@ import OffersCreditsView from './components/OffersCreditsView.jsx';
 import VaultSyncView from './components/VaultSyncView.jsx';
 import McpAgentView from './components/McpAgentView.jsx';
 
+const isPreviewId = (id) => typeof id === 'string' && id.startsWith('preview-');
+
 export default function App() {
   const [activeView, setActiveView] = useState('coach');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -81,6 +83,18 @@ export default function App() {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), 4200);
   }, []);
+
+  const reportFirestoreError = useCallback(
+    (err, operationType, path, userMessage) => {
+      if (userMessage) showToast(userMessage, 'error');
+      try {
+        handleFirestoreError(err, operationType, path);
+      } catch {
+        // Logged structured FirestoreErrorInfo above; suppress unhandled promise crash in UI.
+      }
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     return () => {
@@ -142,8 +156,12 @@ export default function App() {
             setter(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
           },
           (err) => {
-            showToast(`Could not load ${colName}. Check account permissions.`, 'error');
-            handleFirestoreError(err, OperationType.LIST, colName);
+            reportFirestoreError(
+              err,
+              OperationType.LIST,
+              colName,
+              `Could not load ${colName}. Check account permissions.`
+            );
           }
         );
         unsubs.push(unsub);
@@ -162,7 +180,12 @@ export default function App() {
           setVaultMeta(null);
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.GET, `vaults/${uid}`);
+        reportFirestoreError(
+          err,
+          OperationType.GET,
+          `vaults/${uid}`,
+          'Could not check vault status right now.'
+        );
       }
     });
 
@@ -170,7 +193,7 @@ export default function App() {
       unsubAuth();
       clearSubs();
     };
-  }, [resetToPreview, showToast]);
+  }, [resetToPreview, reportFirestoreError]);
 
   const handleSignIn = useCallback(async () => {
     setAuthLoading(true);
@@ -277,8 +300,9 @@ export default function App() {
       const authed = await ensureAuthenticated();
       if (!authed) return null;
 
+      const isUpdatingRealDoc = Boolean(existingId) && !isPreviewId(existingId);
       try {
-        if (existingId) {
+        if (isUpdatingRealDoc) {
           const ref = doc(db, 'cards', existingId);
           await updateDoc(ref, {
             ...cardPayload,
@@ -293,21 +317,33 @@ export default function App() {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        showToast(`Added ${cardPayload.name} to your wallet.`);
+        showToast(
+          existingId && isPreviewId(existingId)
+            ? `Saved ${cardPayload.name} as a new card in your wallet.`
+            : `Added ${cardPayload.name} to your wallet.`
+        );
         return docRef.id;
       } catch (err) {
-        showToast('Could not save card changes.', 'error');
-        handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, 'cards');
+        reportFirestoreError(
+          err,
+          isUpdatingRealDoc ? OperationType.UPDATE : OperationType.CREATE,
+          'cards',
+          'Could not save card changes.'
+        );
         return null;
       }
     },
-    [ensureAuthenticated, showToast]
+    [ensureAuthenticated, showToast, reportFirestoreError]
   );
 
   const handleUpdateRedemptionMode = useCallback(
     async (card, nextMode) => {
       const authed = await ensureAuthenticated();
-      if (!authed) return;
+      if (!authed) return false;
+      if (isPreviewId(card?.id)) {
+        showToast("Signed in! Sample preview items are read-only — add your own cards or click 'Load Starter Portfolio' in My Wallet.");
+        return false;
+      }
 
       try {
         await updateDoc(doc(db, 'cards', card.id), {
@@ -315,33 +351,44 @@ export default function App() {
           updatedAt: serverTimestamp(),
         });
         showToast(`Updated redemption mode for ${card.name}.`);
+        return true;
       } catch (err) {
-        showToast('Could not update redemption mode.', 'error');
-        handleFirestoreError(err, OperationType.UPDATE, `cards/${card.id}`);
+        reportFirestoreError(
+          err,
+          OperationType.UPDATE,
+          `cards/${card.id}`,
+          'Could not update redemption mode.'
+        );
+        return false;
       }
     },
-    [ensureAuthenticated, showToast]
+    [ensureAuthenticated, showToast, reportFirestoreError]
   );
 
   const handleDeleteCard = useCallback(
     async (card) => {
       const authed = await ensureAuthenticated();
-      if (!authed) return;
+      if (!authed) return false;
+      if (isPreviewId(card?.id)) {
+        showToast("Signed in! Sample preview items are read-only — add your own cards or click 'Load Starter Portfolio' in My Wallet.");
+        return false;
+      }
       try {
         await deleteDoc(doc(db, 'cards', card.id));
         showToast(`Removed ${card.name}.`);
+        return true;
       } catch (err) {
-        showToast('Could not remove card.', 'error');
-        handleFirestoreError(err, OperationType.DELETE, `cards/${card.id}`);
+        reportFirestoreError(err, OperationType.DELETE, `cards/${card.id}`, 'Could not remove card.');
+        return false;
       }
     },
-    [ensureAuthenticated, showToast]
+    [ensureAuthenticated, showToast, reportFirestoreError]
   );
 
   const handleSeedCredits = useCallback(
     async (cardId, cardName, builtInCredits = []) => {
       const authed = await ensureAuthenticated();
-      if (!authed || !builtInCredits.length) return;
+      if (!authed || !builtInCredits.length) return false;
       try {
         const batch = writeBatch(db);
         const now = new Date();
@@ -373,12 +420,13 @@ export default function App() {
         });
         await batch.commit();
         showToast(`Added ${builtInCredits.length} recurring credits for ${cardName}.`);
+        return true;
       } catch (err) {
-        showToast('Could not add built-in credits.', 'error');
-        handleFirestoreError(err, OperationType.WRITE, 'offers');
+        reportFirestoreError(err, OperationType.WRITE, 'offers', 'Could not add built-in credits.');
+        return false;
       }
     },
-    [ensureAuthenticated, showToast]
+    [ensureAuthenticated, showToast, reportFirestoreError]
   );
 
   const buildScoredTxRecord = useCallback(
@@ -430,31 +478,131 @@ export default function App() {
     [cards, offers, transactions]
   );
 
+  const handleLoadStarterWallet = useCallback(async () => {
+    const authed = await ensureAuthenticated();
+    if (!authed) return false;
+    if (cards.some((c) => !isPreviewId(c.id))) {
+      showToast('Your wallet already has cards.');
+      return false;
+    }
+    try {
+      const batch = writeBatch(db);
+      const idMap = new Map();
+      const realCards = [];
+
+      SAMPLE_PREVIEW_DATA.cards.forEach((sampleCard) => {
+        const ref = doc(collection(db, 'cards'));
+        const { id: oldId, ...cardFields } = sampleCard;
+        idMap.set(oldId, ref.id);
+        realCards.push({ id: ref.id, ...cardFields });
+        batch.set(ref, {
+          ...cardFields,
+          ownerId: authed.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      const realOffers = [];
+      SAMPLE_PREVIEW_DATA.offers.forEach((sampleOffer) => {
+        const ref = doc(collection(db, 'offers'));
+        const { id: _oldId, cardId: oldCardId, ...offerFields } = sampleOffer;
+        const mappedCardId = idMap.get(oldCardId) || realCards[0]?.id || '';
+        realOffers.push({ id: ref.id, ...offerFields, cardId: mappedCardId });
+        batch.set(ref, {
+          ...offerFields,
+          ownerId: authed.uid,
+          cardId: mappedCardId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      SAMPLE_PREVIEW_DATA.transactions.forEach((sampleTx, idx) => {
+        const ref = doc(collection(db, 'transactions'));
+        const { id: _oldId, cardId: oldCardId, ...txFields } = sampleTx;
+        const mappedCardId = idMap.get(oldCardId) || realCards[0]?.id || '';
+        const cardObj = realCards.find((c) => c.id === mappedCardId);
+        const numericAmount = Math.min(1000000, Math.max(-1000000, Number(txFields.amount) || 0));
+        let earned = 0;
+        let optimal = 0;
+        let missed = 0;
+        let optimalCardId = mappedCardId;
+        let optimalCardName = txFields.cardName || cardObj?.name || 'Card';
+        if (numericAmount > 0 && realCards.length > 0) {
+          const scored = recommendCard({
+            cards: realCards,
+            offers: realOffers,
+            transactions: [],
+            merchant: txFields.merchant,
+            category: txFields.category,
+            amount: numericAmount,
+          });
+          const actualRec = scored.recommendations.find((r) => r.cardId === mappedCardId);
+          const bestRec = scored.best;
+          earned = Number(actualRec?.totalValueUsd ?? 0);
+          optimal = Number(bestRec?.totalValueUsd ?? earned);
+          missed = Math.max(0, Number((optimal - earned).toFixed(2)));
+          optimalCardId = bestRec?.cardId || mappedCardId;
+          optimalCardName = bestRec?.cardName || optimalCardName;
+        }
+        batch.set(ref, {
+          ...txFields,
+          ownerId: authed.uid,
+          cardId: mappedCardId,
+          cardName: clampStr(txFields.cardName || cardObj?.name || 'Card', 100),
+          merchant: clampStr(txFields.merchant || 'Merchant', 160),
+          category: clampStr(txFields.category || 'other', 50),
+          amount: numericAmount,
+          date: clampStr(txFields.date || new Date().toISOString().slice(0, 10), 20),
+          source: ['manual', 'csv', 'simplefin', 'plaid'].includes(txFields.source)
+            ? txFields.source
+            : 'manual',
+          externalId: clampStr(txFields.externalId || `starter-tx-${idx}`, 120),
+          earnedValueUsd: earned,
+          optimalCardId: clampStr(optimalCardId, 100),
+          optimalCardName: clampStr(optimalCardName, 100),
+          optimalValueUsd: optimal,
+          missedValueUsd: missed,
+          createdAt: serverTimestamp(),
+        });
+      });
+
+      await batch.commit();
+      showToast('Loaded starter portfolio into your wallet.');
+      return true;
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, 'cards', 'Could not load starter portfolio.');
+      return false;
+    }
+  }, [ensureAuthenticated, cards, showToast, reportFirestoreError]);
+
   const handleLogPurchase = useCallback(
     async (rawTx) => {
       const authed = await ensureAuthenticated();
-      if (!authed) return;
+      if (!authed) return false;
       try {
         const record = buildScoredTxRecord(authed.uid, rawTx);
         await addDoc(collection(db, 'transactions'), record);
         showToast(`Logged ${record.merchant} purchase.`);
+        return true;
       } catch (err) {
-        showToast('Could not log purchase.', 'error');
-        handleFirestoreError(err, OperationType.CREATE, 'transactions');
+        reportFirestoreError(err, OperationType.CREATE, 'transactions', 'Could not log purchase.');
+        return false;
       }
     },
-    [ensureAuthenticated, buildScoredTxRecord, showToast]
+    [ensureAuthenticated, buildScoredTxRecord, showToast, reportFirestoreError]
   );
 
   const handleImportTransactions = useCallback(
     async (rows) => {
       const authed = await ensureAuthenticated();
-      if (!authed || !rows.length) return;
+      if (!authed || !rows.length) return false;
       const existingExt = new Set(transactions.map((t) => t.externalId).filter(Boolean));
       const fresh = rows.filter((r) => !r.externalId || !existingExt.has(r.externalId));
       if (!fresh.length) {
         showToast('All CSV rows are already imported.');
-        return;
+        return true;
       }
       try {
         const chunkSize = 400;
@@ -467,33 +615,44 @@ export default function App() {
           await batch.commit();
         }
         showToast(`Imported ${fresh.length} transactions (${rows.length - fresh.length} duplicates skipped).`);
+        return true;
       } catch (err) {
-        showToast('Could not import CSV rows.', 'error');
-        handleFirestoreError(err, OperationType.WRITE, 'transactions');
+        reportFirestoreError(err, OperationType.WRITE, 'transactions', 'Could not import CSV rows.');
+        return false;
       }
     },
-    [ensureAuthenticated, transactions, buildScoredTxRecord, showToast]
+    [ensureAuthenticated, transactions, buildScoredTxRecord, showToast, reportFirestoreError]
   );
 
   const handleDeleteTransaction = useCallback(
     async (tx) => {
       const authed = await ensureAuthenticated();
-      if (!authed) return;
+      if (!authed) return false;
+      if (isPreviewId(tx?.id)) {
+        showToast("Signed in! Sample preview items are read-only — add your own cards or click 'Load Starter Portfolio' in My Wallet.");
+        return false;
+      }
       try {
         await deleteDoc(doc(db, 'transactions', tx.id));
         showToast(`Deleted ${tx.merchant} entry.`);
+        return true;
       } catch (err) {
-        showToast('Could not delete transaction.', 'error');
-        handleFirestoreError(err, OperationType.DELETE, `transactions/${tx.id}`);
+        reportFirestoreError(
+          err,
+          OperationType.DELETE,
+          `transactions/${tx.id}`,
+          'Could not delete transaction.'
+        );
+        return false;
       }
     },
-    [ensureAuthenticated, showToast]
+    [ensureAuthenticated, showToast, reportFirestoreError]
   );
 
   const handleSaveOffer = useCallback(
     async (offerPayload) => {
       const authed = await ensureAuthenticated();
-      if (!authed) return;
+      if (!authed) return false;
       try {
         await addDoc(collection(db, 'offers'), {
           ownerId: authed.uid,
@@ -502,18 +661,23 @@ export default function App() {
           updatedAt: serverTimestamp(),
         });
         showToast(`Saved "${offerPayload.title}".`);
+        return true;
       } catch (err) {
-        showToast('Could not save offer.', 'error');
-        handleFirestoreError(err, OperationType.CREATE, 'offers');
+        reportFirestoreError(err, OperationType.CREATE, 'offers', 'Could not save offer.');
+        return false;
       }
     },
-    [ensureAuthenticated, showToast]
+    [ensureAuthenticated, showToast, reportFirestoreError]
   );
 
   const handleToggleOfferStatus = useCallback(
     async (offer, nextStatus) => {
       const authed = await ensureAuthenticated();
-      if (!authed) return;
+      if (!authed) return false;
+      if (isPreviewId(offer?.id)) {
+        showToast("Signed in! Sample preview items are read-only — add your own cards or click 'Load Starter Portfolio' in My Wallet.");
+        return false;
+      }
       try {
         await updateDoc(doc(db, 'offers', offer.id), {
           status: nextStatus,
@@ -521,33 +685,53 @@ export default function App() {
           updatedAt: serverTimestamp(),
         });
         showToast(nextStatus === 'used' ? `Marked "${offer.title}" used.` : `Reset "${offer.title}".`);
+        return true;
       } catch (err) {
-        showToast('Could not update offer status.', 'error');
-        handleFirestoreError(err, OperationType.UPDATE, `offers/${offer.id}`);
+        reportFirestoreError(
+          err,
+          OperationType.UPDATE,
+          `offers/${offer.id}`,
+          'Could not update offer status.'
+        );
+        return false;
       }
     },
-    [ensureAuthenticated, showToast]
+    [ensureAuthenticated, showToast, reportFirestoreError]
   );
 
   const handleDeleteOffer = useCallback(
     async (offer) => {
       const authed = await ensureAuthenticated();
-      if (!authed) return;
+      if (!authed) return false;
+      if (isPreviewId(offer?.id)) {
+        showToast("Signed in! Sample preview items are read-only — add your own cards or click 'Load Starter Portfolio' in My Wallet.");
+        return false;
+      }
       try {
         await deleteDoc(doc(db, 'offers', offer.id));
         showToast(`Removed "${offer.title}".`);
+        return true;
       } catch (err) {
-        showToast('Could not delete offer.', 'error');
-        handleFirestoreError(err, OperationType.DELETE, `offers/${offer.id}`);
+        reportFirestoreError(
+          err,
+          OperationType.DELETE,
+          `offers/${offer.id}`,
+          'Could not delete offer.'
+        );
+        return false;
       }
     },
-    [ensureAuthenticated, showToast]
+    [ensureAuthenticated, showToast, reportFirestoreError]
   );
 
   const handleSetCoachingStatus = useCallback(
     async (ruleKey, status) => {
       const authed = await ensureAuthenticated();
-      if (!authed) return;
+      if (!authed) return false;
+      if (!user || String(ruleKey).includes('preview-')) {
+        showToast("Signed in! Sample preview items are read-only — add your own cards or click 'Load Starter Portfolio' in My Wallet.");
+        return false;
+      }
       const existing = coachingActions.find((a) => a.ruleKey === ruleKey);
       try {
         if (existing) {
@@ -566,27 +750,38 @@ export default function App() {
           });
         }
         showToast(status === 'completed' ? 'Marked coaching action complete.' : 'Dismissed coaching action.');
+        return true;
       } catch (err) {
-        showToast('Could not save coaching action.', 'error');
-        handleFirestoreError(err, OperationType.WRITE, 'coachingActions');
+        reportFirestoreError(
+          err,
+          OperationType.WRITE,
+          'coachingActions',
+          'Could not save coaching action.'
+        );
+        return false;
       }
     },
-    [ensureAuthenticated, coachingActions, showToast]
+    [ensureAuthenticated, user, coachingActions, showToast, reportFirestoreError]
   );
 
   // Zero-Knowledge Vault Actions
   const handleCreateOrUnlockVault = useCallback(
     async (passphrase, unlockExisting) => {
-      if (vaultSessionOnly && !unlockExisting) {
-        setVaultPassphrase(passphrase);
+      if (vaultSessionOnly) {
+        setVaultPassphrase('');
         setVaultSecrets(normalizeVaultSecrets(EMPTY_VAULT_SECRETS));
         setVaultUnlocked(true);
         showToast('Session-only vault active. Secrets stay in memory only.');
-        return;
+        return true;
       }
 
       const authed = await ensureAuthenticated();
-      if (!authed) return;
+      if (!authed) return false;
+
+      if (!passphrase || passphrase.length < 8) {
+        showToast('Enter a passphrase of at least 8 characters.', 'error');
+        return false;
+      }
 
       try {
         if (unlockExisting && vaultMeta) {
@@ -595,27 +790,29 @@ export default function App() {
           setVaultSecrets(normalizeVaultSecrets(decrypted));
           setVaultUnlocked(true);
           showToast('Encrypted vault unlocked in memory.');
-        } else {
-          const initial = normalizeVaultSecrets(EMPTY_VAULT_SECRETS);
-          const envelope = await encryptVault(initial, passphrase);
-          const payload = {
-            ownerId: authed.uid,
-            version: 1,
-            salt: envelope.salt,
-            iv: envelope.iv,
-            ciphertext: envelope.ciphertext,
-            configuredProviders: [],
-            updatedAt: serverTimestamp(),
-          };
-          await setDoc(doc(db, 'vaults', authed.uid), payload);
-          setVaultMeta({ ...payload, updatedAt: new Date().toISOString() });
-          setVaultPassphrase(passphrase);
-          setVaultSecrets(initial);
-          setVaultUnlocked(true);
-          showToast('Encrypted vault created.');
+          return true;
         }
+        const initial = normalizeVaultSecrets(EMPTY_VAULT_SECRETS);
+        const envelope = await encryptVault(initial, passphrase);
+        const payload = {
+          ownerId: authed.uid,
+          version: 1,
+          salt: envelope.salt,
+          iv: envelope.iv,
+          ciphertext: envelope.ciphertext,
+          configuredProviders: [],
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(doc(db, 'vaults', authed.uid), payload);
+        setVaultMeta({ ...payload, updatedAt: new Date().toISOString() });
+        setVaultPassphrase(passphrase);
+        setVaultSecrets(initial);
+        setVaultUnlocked(true);
+        showToast('Encrypted vault created.');
+        return true;
       } catch (err) {
         showToast(err?.message || 'Unable to unlock or create vault.', 'error');
+        return false;
       }
     },
     [vaultSessionOnly, ensureAuthenticated, vaultMeta, showToast]
@@ -626,10 +823,10 @@ export default function App() {
       const normalized = normalizeVaultSecrets(nextSecretsRaw);
       setVaultSecrets(normalized);
       if (vaultSessionOnly) {
-        return;
+        return true;
       }
       const authed = await ensureAuthenticated();
-      if (!authed || !vaultPassphrase) return;
+      if (!authed || !vaultPassphrase) return false;
       try {
         const envelope = await encryptVault(normalized, vaultPassphrase);
         const providers = listConfiguredProviders(normalized);
@@ -644,12 +841,18 @@ export default function App() {
         };
         await setDoc(doc(db, 'vaults', authed.uid), payload);
         setVaultMeta({ ...payload, updatedAt: new Date().toISOString() });
+        return true;
       } catch (err) {
-        showToast(err?.message || 'Could not encrypt and save vault.', 'error');
-        handleFirestoreError(err, OperationType.WRITE, `vaults/${authed.uid}`);
+        reportFirestoreError(
+          err,
+          OperationType.WRITE,
+          `vaults/${authed.uid}`,
+          err?.message || 'Could not encrypt and save vault.'
+        );
+        return false;
       }
     },
-    [vaultSessionOnly, ensureAuthenticated, vaultPassphrase, showToast]
+    [vaultSessionOnly, ensureAuthenticated, vaultPassphrase, reportFirestoreError]
   );
 
   const handleLockVault = useCallback(() => {
@@ -661,7 +864,7 @@ export default function App() {
 
   const handleWipeVault = useCallback(async () => {
     const authed = await ensureAuthenticated();
-    if (!authed) return;
+    if (!authed) return false;
     try {
       await deleteDoc(doc(db, 'vaults', authed.uid));
       setVaultMeta(null);
@@ -669,11 +872,12 @@ export default function App() {
       setVaultSecrets(null);
       setVaultUnlocked(false);
       showToast('Encrypted vault deleted.');
+      return true;
     } catch (err) {
-      showToast('Could not wipe vault.', 'error');
-      handleFirestoreError(err, OperationType.DELETE, `vaults/${authed.uid}`);
+      reportFirestoreError(err, OperationType.DELETE, `vaults/${authed.uid}`, 'Could not wipe vault.');
+      return false;
     }
-  }, [ensureAuthenticated, showToast]);
+  }, [ensureAuthenticated, showToast, reportFirestoreError]);
 
   return (
     <div className="app-shell">
@@ -772,6 +976,7 @@ export default function App() {
               vaultSecrets={vaultSecrets}
               vaultUnlocked={vaultUnlocked}
               user={user}
+              onLoadStarterWallet={handleLoadStarterWallet}
               apiFetch={apiFetch}
               onNavigate={setActiveView}
               onToast={showToast}
@@ -784,6 +989,8 @@ export default function App() {
               offers={offers}
               categories={CATEGORIES}
               catalog={CARD_CATALOG}
+              user={user}
+              onLoadStarterWallet={handleLoadStarterWallet}
               onSaveCard={handleSaveCard}
               onUpdateRedemptionMode={handleUpdateRedemptionMode}
               onDeleteCard={handleDeleteCard}

@@ -60,6 +60,14 @@ export default function BehaviorAuditView({
     }
   }, [csvText, parseBankCsv]);
 
+  const sortedTransactions = useMemo(
+    () =>
+      [...(audit.auditedTransactions || [])].sort((a, b) =>
+        String(b.date || '').localeCompare(String(a.date || ''))
+      ),
+    [audit.auditedTransactions]
+  );
+
   const maxCategorySpend = Math.max(
     1,
     ...(audit.topCategories || []).map((c) => Number(c.spentUsd ?? c.totalSpent ?? c.amount ?? 0))
@@ -68,24 +76,26 @@ export default function BehaviorAuditView({
   const handleLogSubmit = async (e) => {
     e.preventDefault();
     const numAmt = parseFloat(amount);
-    if (!merchant.trim() || !Number.isFinite(numAmt) || !activeCardId) return;
+    if (!merchant.trim() || !Number.isFinite(numAmt) || numAmt <= 0 || !activeCardId) return;
     setLogging(true);
     try {
       const selectedCard = cards.find((c) => c.id === activeCardId);
       const resolvedCategory = categoryOverride || inferCategory(merchant.trim());
-      await onLogPurchase({
+      const ok = await onLogPurchase({
         cardId: activeCardId,
         cardName: clampStr(selectedCard?.name || 'Card', 100),
         merchant: clampStr(merchant, 160),
         category: clampStr(resolvedCategory, 50),
-        amount: Math.min(1000000, Math.max(-1000000, numAmt)),
+        amount: Math.min(1000000, numAmt),
         date: clampStr(date || todayStr, 20),
         source: 'manual',
         externalId: `manual-${Date.now()}`,
       });
-      setMerchant('');
-      setAmount('');
-      setCategoryOverride('');
+      if (ok) {
+        setMerchant('');
+        setAmount('');
+        setCategoryOverride('');
+      }
     } finally {
       setLogging(false);
     }
@@ -112,8 +122,8 @@ export default function BehaviorAuditView({
         source: 'csv',
         externalId: clampStr(row.externalId || `csv-${row.date}-${idx}`, 120),
       }));
-      await onImportTransactions(batch);
-      setCsvText('');
+      const ok = await onImportTransactions(batch);
+      if (ok) setCsvText('');
     } finally {
       setImporting(false);
     }
@@ -293,6 +303,7 @@ export default function BehaviorAuditView({
                   className="input mono"
                   required
                   type="number"
+                  min="0.01"
                   step="0.01"
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
@@ -300,25 +311,25 @@ export default function BehaviorAuditView({
                 />
               </div>
             </div>
-            <div className="form-grid-3">
-              <div className="field">
-                <label htmlFor={cardIdInput} className="field-label">
-                  Card Used
-                </label>
-                <select
-                  id={cardIdInput}
-                  className="select"
-                  value={activeCardId}
-                  onChange={(e) => setCardId(e.target.value)}
-                  disabled={!cards.length}
-                >
-                  {cards.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <div className="field">
+              <label htmlFor={cardIdInput} className="field-label">
+                Card Used
+              </label>
+              <select
+                id={cardIdInput}
+                className="select"
+                value={activeCardId}
+                onChange={(e) => setCardId(e.target.value)}
+                disabled={!cards.length}
+              >
+                {cards.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-grid-2">
               <div className="field">
                 <label htmlFor={categoryId} className="field-label">
                   Category
@@ -421,6 +432,17 @@ export default function BehaviorAuditView({
                 onChange={(e) => setCsvText(e.target.value)}
                 placeholder="Date,Description,Category,Amount&#10;2026-12-20,Trader Joe's,Groceries,84.12"
               />
+              {csvText.trim() && (
+                <div
+                  role="status"
+                  className={`form-hint ${parsedCsvRows.length > 0 ? 'sage' : 'crimson'}`}
+                  style={{ fontWeight: 500 }}
+                >
+                  {parsedCsvRows.length > 0
+                    ? `Ready to import ${parsedCsvRows.length} purchase ${parsedCsvRows.length === 1 ? 'row' : 'rows'} (payments & credits excluded).`
+                    : 'No purchase rows recognized yet. Ensure columns include Date, Description/Merchant, and Amount (bill payments are skipped automatically).'}
+                </div>
+              )}
             </div>
 
             <div className="row-between">
@@ -469,74 +491,138 @@ export default function BehaviorAuditView({
             <p className="panel-desc">Actual card used versus highest-earning option in your wallet.</p>
           </div>
         </div>
-        {!audit.auditedTransactions || audit.auditedTransactions.length === 0 ? (
+        {sortedTransactions.length === 0 ? (
           <div className="empty-state">
             <h3>No transactions yet</h3>
             <p className="small">Log a purchase above or upload a bank statement CSV.</p>
           </div>
         ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Merchant</th>
-                  <th>Category</th>
-                  <th className="text-right">Amount</th>
-                  <th>Actual Card</th>
-                  <th>Optimal Card</th>
-                  <th className="text-right">Missed</th>
-                  <th aria-label="Actions" />
-                </tr>
-              </thead>
-              <tbody>
-                {audit.auditedTransactions.slice(0, 60).map((tx) => {
-                  const missed = Number(tx.missedValueUsd || 0);
-                  return (
-                    <tr key={tx.id || tx.externalId}>
-                      <td className="mono small">{formatShortDate(tx.date)}</td>
-                      <td style={{ fontWeight: 600 }}>{tx.merchant}</td>
-                      <td>
-                        <span className="badge badge-neutral">
-                          {categoryLabel(tx.category, categories)}
-                        </span>
-                      </td>
-                      <td className="text-right mono">{formatCurrency(tx.amount)}</td>
-                      <td>
-                        <div>{tx.cardName}</div>
-                        <div className="mono small muted">{formatCurrency(tx.earnedValueUsd)}</div>
-                      </td>
-                      <td>
-                        <div>{tx.optimalCardName}</div>
-                        <div className="mono small sage">{formatCurrency(tx.optimalValueUsd)}</div>
-                      </td>
-                      <td className="text-right mono">
+          <>
+            <div className="desktop-only-table">
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Merchant</th>
+                      <th>Category</th>
+                      <th className="text-right">Amount</th>
+                      <th>Actual Card</th>
+                      <th>Optimal Card</th>
+                      <th className="text-right">Missed</th>
+                      <th aria-label="Actions" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedTransactions.slice(0, 60).map((tx) => {
+                      const missed = Number(tx.missedValueUsd || 0);
+                      return (
+                        <tr key={tx.id || tx.externalId}>
+                          <td className="mono small">{formatShortDate(tx.date)}</td>
+                          <td style={{ fontWeight: 600 }}>{tx.merchant}</td>
+                          <td>
+                            <span className="badge badge-neutral">
+                              {categoryLabel(tx.category, categories)}
+                            </span>
+                          </td>
+                          <td className="text-right mono">{formatCurrency(tx.amount)}</td>
+                          <td>
+                            <div>{tx.cardName}</div>
+                            <div className="mono small muted">{formatCurrency(tx.earnedValueUsd)}</div>
+                          </td>
+                          <td>
+                            <div>{tx.optimalCardName}</div>
+                            <div className="mono small sage">{formatCurrency(tx.optimalValueUsd)}</div>
+                          </td>
+                          <td className="text-right mono">
+                            {missed > 0.05 ? (
+                              <span className="crimson" style={{ fontWeight: 600 }}>
+                                -{formatCurrency(missed)}
+                              </span>
+                            ) : (
+                              <span className="sage">Optimal</span>
+                            )}
+                          </td>
+                          <td className="text-right">
+                            {tx.id && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => onDeleteTransaction(tx)}
+                                aria-label={`Delete ${tx.merchant} transaction`}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="mobile-tx-list" aria-label="Transaction entries">
+              {sortedTransactions.slice(0, 60).map((tx) => {
+                const missed = Number(tx.missedValueUsd || 0);
+                return (
+                  <article key={`m-${tx.id || tx.externalId}`} className="mobile-tx-card">
+                    <div className="row-between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--brand-primary)' }}>
+                          {tx.merchant}
+                        </div>
+                        <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                          <span className="mono small muted">{formatShortDate(tx.date)}</span>
+                          <span className="badge badge-neutral">
+                            {categoryLabel(tx.category, categories)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="text-right" style={{ flexShrink: 0 }}>
+                        <div className="mono" style={{ fontWeight: 600 }}>
+                          {formatCurrency(tx.amount)}
+                        </div>
                         {missed > 0.05 ? (
-                          <span className="crimson" style={{ fontWeight: 600 }}>
+                          <span className="badge badge-crimson mono badge-nowrap">
                             -{formatCurrency(missed)}
                           </span>
                         ) : (
-                          <span className="sage">Optimal</span>
+                          <span className="badge badge-sage badge-nowrap">Optimal</span>
                         )}
-                      </td>
-                      <td className="text-right">
-                        {tx.id && (
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => onDeleteTransaction(tx)}
-                            aria-label={`Delete ${tx.merchant} transaction`}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                      </div>
+                    </div>
+                    <div className="mobile-tx-card-grid">
+                      <div>
+                        <div className="metric-label">Actual Card</div>
+                        <div style={{ fontWeight: 500 }}>{tx.cardName}</div>
+                        <div className="mono small muted">{formatCurrency(tx.earnedValueUsd)}</div>
+                      </div>
+                      <div>
+                        <div className="metric-label">Optimal Card</div>
+                        <div style={{ fontWeight: 500 }}>{tx.optimalCardName}</div>
+                        <div className="mono small sage">{formatCurrency(tx.optimalValueUsd)}</div>
+                      </div>
+                    </div>
+                    {tx.id && (
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => onDeleteTransaction(tx)}
+                          aria-label={`Delete ${tx.merchant} transaction`}
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          </>
         )}
       </section>
     </div>

@@ -55,13 +55,14 @@ export async function authenticateMcpToken(req) {
   const snap = await adminDb
     .collection('mcpTokens')
     .where('tokenHash', '==', tokenHash)
-    .where('revoked', '==', false)
-    .limit(1)
+    .limit(5)
     .get();
 
   if (snap.empty) return null;
 
-  const doc = snap.docs[0];
+  const doc = snap.docs.find((d) => d.data()?.revoked !== true);
+  if (!doc) return null;
+
   const data = doc.data() || {};
   if (!data.ownerId) return null;
 

@@ -73,6 +73,8 @@ export default function WalletView({
   offers,
   categories,
   catalog,
+  user,
+  onLoadStarterWallet,
   onSaveCard,
   onUpdateRedemptionMode,
   onDeleteCard,
@@ -239,9 +241,9 @@ export default function WalletView({
       };
 
       const savedId = await onSaveCard(payload, editingCardId);
+      if (!savedId) return;
       if (
         !editingCardId &&
-        savedId &&
         form.seedBuiltInCredits &&
         form.builtInCredits.length > 0
       ) {
@@ -270,7 +272,7 @@ export default function WalletView({
         </button>
       </div>
 
-      <div className="kpi-strip" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
+      <div className="kpi-strip kpi-strip-4">
         <div className="kpi-card">
           <div className="kpi-label">Active Cards</div>
           <div className="kpi-value">{cards.length}</div>
@@ -301,9 +303,16 @@ export default function WalletView({
         <div className="empty-state">
           <h3>Your wallet is empty</h3>
           <p className="small">Add cards from our library of 25+ major US rewards cards.</p>
-          <button type="button" className="btn btn-primary" style={{ marginTop: 12 }} onClick={openAddModal}>
-            <Plus size={15} /> Add First Card
-          </button>
+          <div className="row" style={{ justifyContent: 'center', marginTop: 12 }}>
+            <button type="button" className="btn btn-primary" onClick={openAddModal}>
+              <Plus size={15} /> Add First Card
+            </button>
+            {user && onLoadStarterWallet && (
+              <button type="button" className="btn btn-secondary" onClick={onLoadStarterWallet}>
+                Load Starter Portfolio
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="wallet-grid">
@@ -311,6 +320,17 @@ export default function WalletView({
             const transferable = isTransferableCurrency(card.rewardCurrency, card.transferPartners);
             const hasAutoLeak =
               transferable && card.redemptionMode === 'auto_statement_credit';
+            const matchedCatalog = catalog.find(
+              (cat) =>
+                (card.catalogId && cat.catalogId === card.catalogId) ||
+                String(cat.name || '').trim().toLowerCase() ===
+                  String(card.name || '').trim().toLowerCase()
+            );
+            const potentialCpp = Math.max(
+              Number(card.pointValueCents) || 0,
+              Number(matchedCatalog?.pointValueCents) || 1.8,
+              1.8
+            );
             const estValue =
               ((Number(card.pointsBalance) || 0) * (Number(card.pointValueCents) || 1)) / 100;
             const annualCredits = creditsByCard.get(card.id) || 0;
@@ -422,7 +442,7 @@ export default function WalletView({
                       <strong>Redemption value leak:</strong> {card.rewardCurrency} is set to Auto
                       Statement Credit (~1.0¢/pt or less). Switch off auto-redeem in your issuer
                       portal to preserve{' '}
-                      <strong>{(Number(card.pointValueCents) || 1.5).toFixed(1)}¢/pt+</strong> value
+                      <strong>{potentialCpp.toFixed(1)}¢/pt+</strong> value
                       with transfer partners.
                     </div>
                   </div>

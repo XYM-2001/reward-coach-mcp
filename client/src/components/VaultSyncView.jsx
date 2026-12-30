@@ -82,16 +82,23 @@ export default function VaultSyncView({
 
   const handleUnlockOrCreate = async (e) => {
     e.preventDefault();
-    if (!passphraseInput) return;
-    if (!vaultMeta && !vaultSessionOnly && passphraseInput !== confirmPassphrase) {
-      onToast('Passphrases do not match.', 'error');
-      return;
+    if (!vaultSessionOnly) {
+      if (!passphraseInput) return;
+      if (!vaultMeta && passphraseInput !== confirmPassphrase) {
+        onToast('Passphrases do not match.', 'error');
+        return;
+      }
     }
     setVaultBusy(true);
     try {
-      await onCreateOrUnlockVault(passphraseInput, Boolean(vaultMeta));
-      setPassphraseInput('');
-      setConfirmPassphrase('');
+      const ok = await onCreateOrUnlockVault(
+        vaultSessionOnly ? '' : passphraseInput,
+        !vaultSessionOnly && Boolean(vaultMeta)
+      );
+      if (ok) {
+        setPassphraseInput('');
+        setConfirmPassphrase('');
+      }
     } finally {
       setVaultBusy(false);
     }
@@ -100,8 +107,8 @@ export default function VaultSyncView({
   const handleClaimSimplefin = async () => {
     if (!simplefinSetupToken.trim()) return;
     if (!user) {
-      await onSignIn();
-      return;
+      const authed = await onSignIn();
+      if (!authed) return;
     }
     setSimplefinBusy(true);
     try {
@@ -180,8 +187,8 @@ export default function VaultSyncView({
 
   const handlePlaidLinkToken = async () => {
     if (!user) {
-      await onSignIn();
-      return;
+      const authed = await onSignIn();
+      if (!authed) return;
     }
     if (!plaidClientId.trim() || !plaidSecret.trim()) {
       onToast('Enter Plaid Client ID and Secret first.', 'error');
@@ -338,42 +345,49 @@ export default function VaultSyncView({
 
         {!vaultUnlocked ? (
           <form className="stack" onSubmit={handleUnlockOrCreate}>
-            <div className="form-grid-2">
-              <div className="field">
-                <label htmlFor={passId} className="field-label">
-                  {vaultMeta ? 'Enter Vault Passphrase to Unlock' : 'Create Vault Passphrase (min 8 chars)'}
-                </label>
-                <input
-                  id={passId}
-                  className="input"
-                  type="password"
-                  autoComplete={vaultMeta ? 'current-password' : 'new-password'}
-                  required
-                  minLength={8}
-                  value={passphraseInput}
-                  onChange={(e) => setPassphraseInput(e.target.value)}
-                  placeholder="••••••••••••"
-                />
+            {vaultSessionOnly ? (
+              <div className="panel-subtle small secondary">
+                Session-only mode keeps keys strictly in browser memory without a passphrase and
+                clears them automatically when you lock or refresh this tab.
               </div>
-              {!vaultMeta && !vaultSessionOnly && (
+            ) : (
+              <div className="form-grid-2">
                 <div className="field">
-                  <label htmlFor={confirmPassId} className="field-label">
-                    Confirm Passphrase
+                  <label htmlFor={passId} className="field-label">
+                    {vaultMeta ? 'Enter Vault Passphrase to Unlock' : 'Create Vault Passphrase (min 8 chars)'}
                   </label>
                   <input
-                    id={confirmPassId}
+                    id={passId}
                     className="input"
                     type="password"
-                    autoComplete="new-password"
+                    autoComplete={vaultMeta ? 'current-password' : 'new-password'}
                     required
                     minLength={8}
-                    value={confirmPassphrase}
-                    onChange={(e) => setConfirmPassphrase(e.target.value)}
+                    value={passphraseInput}
+                    onChange={(e) => setPassphraseInput(e.target.value)}
                     placeholder="••••••••••••"
                   />
                 </div>
-              )}
-            </div>
+                {!vaultMeta && (
+                  <div className="field">
+                    <label htmlFor={confirmPassId} className="field-label">
+                      Confirm Passphrase
+                    </label>
+                    <input
+                      id={confirmPassId}
+                      className="input"
+                      type="password"
+                      autoComplete="new-password"
+                      required
+                      minLength={8}
+                      value={confirmPassphrase}
+                      onChange={(e) => setConfirmPassphrase(e.target.value)}
+                      placeholder="••••••••••••"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="row-between">
               <label className={`toggle-pill ${vaultSessionOnly ? 'active' : ''}`}>
@@ -386,7 +400,7 @@ export default function VaultSyncView({
               </label>
 
               <div className="row">
-                {vaultMeta && (
+                {vaultMeta && !vaultSessionOnly && (
                   <button type="button" className="btn btn-danger btn-sm" onClick={onWipeVault}>
                     <Trash2 size={14} aria-hidden="true" />
                     Wipe Vault
@@ -397,10 +411,10 @@ export default function VaultSyncView({
                   <span>
                     {vaultBusy
                       ? 'Deriving key...'
-                      : vaultMeta
-                        ? 'Unlock Vault'
-                        : vaultSessionOnly
-                          ? 'Start Session Vault'
+                      : vaultSessionOnly
+                        ? 'Start Session Vault'
+                        : vaultMeta
+                          ? 'Unlock Vault'
                           : 'Create Encrypted Vault'}
                   </span>
                 </button>

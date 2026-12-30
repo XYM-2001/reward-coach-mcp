@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -26,13 +26,31 @@ const SAMPLE_MERCHANTS = [
   { label: 'Shell Gas', amount: 58 },
 ];
 
-const LLM_PROVIDER_OPTIONS = [
-  { id: 'builtin', label: 'Built-in Instant Coach (Zero tokens)' },
-  { id: 'gemini', label: 'Gemini API (gemini-helium)' },
-  { id: 'openai', label: 'OpenAI (BYOK)' },
-  { id: 'anthropic', label: 'Anthropic (BYOK)' },
-  { id: 'custom', label: 'Custom HTTPS Endpoint (BYOK)' },
+const LLM_PROVIDERS = [
+  { id: 'builtin', baseLabel: 'Built-in Instant Coach (Zero tokens)' },
+  { id: 'gemini', baseLabel: 'Gemini API', defaultModel: 'gemini-helium' },
+  { id: 'openai', baseLabel: 'OpenAI', defaultModel: 'gpt-4o-mini' },
+  { id: 'anthropic', baseLabel: 'Anthropic', defaultModel: 'claude-sonnet-4-5' },
+  { id: 'custom', baseLabel: 'Custom HTTPS Endpoint' },
 ];
+
+function renderFormattedMessage(text) {
+  const lines = String(text || '').split('\n');
+  return lines.map((line, lineIdx) => {
+    const parts = line.split(/(\*\*[^*]+\*\*)/g);
+    return (
+      <Fragment key={lineIdx}>
+        {lineIdx > 0 && <br />}
+        {parts.map((part, idx) => {
+          if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+            return <strong key={idx}>{part.slice(2, -2)}</strong>;
+          }
+          return <Fragment key={idx}>{part}</Fragment>;
+        })}
+      </Fragment>
+    );
+  });
+}
 
 export default function QuickAskCoach({
   cards,
@@ -48,6 +66,7 @@ export default function QuickAskCoach({
   vaultSecrets,
   vaultUnlocked,
   user,
+  onLoadStarterWallet,
   apiFetch,
   onNavigate,
   onToast,
@@ -57,6 +76,7 @@ export default function QuickAskCoach({
   const categoryId = useId();
   const providerId = useId();
   const chatInputId = useId();
+  const chatEndRef = useRef(null);
 
   const [merchant, setMerchant] = useState("Trader Joe's");
   const [amountInput, setAmountInput] = useState('92');
@@ -74,6 +94,12 @@ export default function QuickAskCoach({
       text: 'Ask me which card to swipe, check expiring statement credits, audit your redemption settings, or review missed rewards from recent spending.',
     },
   ]);
+
+  useEffect(() => {
+    if (messages.length > 1 || chatBusy) {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [messages.length, chatBusy]);
 
   const numericAmount = useMemo(() => {
     const parsed = parseFloat(amountInput);
@@ -131,9 +157,30 @@ export default function QuickAskCoach({
     return cfg.apiKey ? cfg : null;
   };
 
-  const handleChatSubmit = async (e) => {
-    e.preventDefault();
-    const prompt = chatInput.trim();
+  const providerOptions = useMemo(
+    () =>
+      LLM_PROVIDERS.map((opt) => {
+        if (opt.id === 'builtin') {
+          return { id: opt.id, label: opt.baseLabel };
+        }
+        const cfg =
+          vaultUnlocked && vaultSecrets?.llm ? vaultSecrets.llm[opt.id] : null;
+        const ready =
+          opt.id === 'custom'
+            ? Boolean(cfg?.baseUrl && cfg?.apiKey)
+            : Boolean(cfg?.apiKey);
+        const modelText = cfg?.model || opt.defaultModel || '';
+        const modelSuffix = modelText ? ` (${modelText})` : '';
+        return {
+          id: opt.id,
+          label: `${opt.baseLabel}${modelSuffix} — ${ready ? 'Ready' : 'Configure in Vault'}`,
+        };
+      }),
+    [vaultUnlocked, vaultSecrets]
+  );
+
+  const sendQuestion = async (rawPrompt) => {
+    const prompt = String(rawPrompt || '').trim();
     if (!prompt || chatBusy) return;
 
     setChatInput('');
@@ -232,6 +279,11 @@ export default function QuickAskCoach({
     } finally {
       setChatBusy(false);
     }
+  };
+
+  const handleChatSubmit = async (e) => {
+    e.preventDefault();
+    await sendQuestion(chatInput);
   };
 
   return (
@@ -355,28 +407,34 @@ export default function QuickAskCoach({
             <p className="small">
               Pick from 25+ major US cards in My Wallet — never enter a card number.
             </p>
-            <button
-              type="button"
-              className="btn btn-primary"
-              style={{ marginTop: 12 }}
-              onClick={() => onNavigate('wallet')}
-            >
-              Open My Wallet
-              <ArrowRight size={15} />
-            </button>
+            <div className="row" style={{ justifyContent: 'center', marginTop: 12 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => onNavigate('wallet')}
+              >
+                Open My Wallet
+                <ArrowRight size={15} />
+              </button>
+              {user && onLoadStarterWallet && (
+                <button type="button" className="btn btn-secondary" onClick={onLoadStarterWallet}>
+                  Load Starter Portfolio
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div className="winner-layout">
             <div className="winner-card">
               <div className="winner-top">
-                <div>
+                <div style={{ minWidth: 0 }}>
                   <span className="badge badge-gold">Best Card for This Purchase</span>
                   <div className="winner-card-name">{best.cardName}</div>
                   <div className="small muted" style={{ marginTop: 2 }}>
                     {best.issuer} · {best.rewardCurrency} ({best.pointValueCents.toFixed(1)}¢/pt)
                   </div>
                 </div>
-                <div className="text-right">
+                <div className="text-right" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
                   <div className="metric-label">Est. Return</div>
                   <div
                     className="mono"
@@ -406,6 +464,14 @@ export default function QuickAskCoach({
                     <span className="metric-label">Offer / Credit</span>
                     <span className="metric-value sage">
                       +{formatCurrency(best.offerCreditUsd)}
+                    </span>
+                  </div>
+                )}
+                {best.welcomeBonusBoostUsd > 0 && (
+                  <div className="metric-pair">
+                    <span className="metric-label">Bonus Focus</span>
+                    <span className="metric-value gold">
+                      +{formatCurrency(best.welcomeBonusBoostUsd)}
                     </span>
                   </div>
                 )}
@@ -459,7 +525,15 @@ export default function QuickAskCoach({
               ) : (
                 <div className="runner-list">
                   {runnersUp.map((rec) => {
-                    const diff = Math.max(0, (best.totalValueUsd || 0) - (rec.totalValueUsd || 0));
+                    const rawDiff = (rec.totalValueUsd || 0) - (best.totalValueUsd || 0);
+                    const diffClass =
+                      rawDiff < -0.01 ? 'crimson' : rawDiff > 0.01 ? 'sage' : 'muted';
+                    const diffLabel =
+                      rawDiff < -0.01
+                        ? `-${formatCurrency(Math.abs(rawDiff))}`
+                        : rawDiff > 0.01
+                          ? `+${formatCurrency(rawDiff)} cash val`
+                          : 'tied';
                     return (
                       <div key={rec.cardId} className="runner-row">
                         <div style={{ minWidth: 0 }}>
@@ -469,13 +543,11 @@ export default function QuickAskCoach({
                             {rec.warnings?.length ? ' · check alert' : ''}
                           </div>
                         </div>
-                        <div className="text-right" style={{ flexShrink: 0 }}>
+                        <div className="text-right" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
                           <div className="mono" style={{ fontWeight: 600 }}>
                             {formatCurrency(rec.totalValueUsd)}
                           </div>
-                          <div className="mono small crimson">
-                            {diff > 0.01 ? `-${formatCurrency(diff)}` : 'tied'}
-                          </div>
+                          <div className={`mono small ${diffClass}`}>{diffLabel}</div>
                         </div>
                       </div>
                     );
@@ -534,8 +606,7 @@ export default function QuickAskCoach({
                             item.severity === 'critical' || item.severity === 'high'
                               ? 'badge-crimson'
                               : 'badge-gold'
-                          } mono`}
-                          style={{ flexShrink: 0 }}
+                          } mono badge-nowrap`}
                         >
                           {formatCurrency(item.estimatedAnnualImpactUsd, { decimals: 0 })}/yr
                         </span>
@@ -606,7 +677,7 @@ export default function QuickAskCoach({
               value={selectedProvider}
               onChange={(e) => setSelectedProvider(e.target.value)}
             >
-              {LLM_PROVIDER_OPTIONS.map((opt) => (
+              {providerOptions.map((opt) => (
                 <option key={opt.id} value={opt.id}>
                   {opt.label}
                 </option>
@@ -620,7 +691,7 @@ export default function QuickAskCoach({
                 {msg.role === 'assistant' && msg.provider && (
                   <div className="chat-meta">{msg.provider}</div>
                 )}
-                <div>{msg.text}</div>
+                <div>{renderFormattedMessage(msg.text)}</div>
               </div>
             ))}
             {chatBusy && (
@@ -629,6 +700,7 @@ export default function QuickAskCoach({
                 <div className="muted">Reviewing your wallet...</div>
               </div>
             )}
+            <div ref={chatEndRef} aria-hidden="true" />
           </div>
 
           <form className="chat-compose" onSubmit={handleChatSubmit}>
@@ -639,7 +711,7 @@ export default function QuickAskCoach({
               id={chatInputId}
               className="input"
               type="text"
-              placeholder="e.g., I'm spending $140 at Whole Foods..."
+              placeholder="Ask e.g., $140 at Whole Foods..."
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
             />
@@ -659,7 +731,8 @@ export default function QuickAskCoach({
                 key={q}
                 type="button"
                 className="chip-btn"
-                onClick={() => setChatInput(q)}
+                disabled={chatBusy}
+                onClick={() => sendQuestion(q)}
               >
                 <MessageSquare size={11} style={{ marginRight: 4, verticalAlign: -1 }} aria-hidden="true" />
                 {q}

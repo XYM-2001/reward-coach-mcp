@@ -57,8 +57,11 @@ export default function OffersCreditsView({
   const items = activeTab === 'recurring_credit' ? recurring : merchantOffers;
 
   const activeCreditsValue = recurring
-    .filter((o) => o.status === 'active')
-    .reduce((sum, o) => sum + (Number(o.rewardAmount) || 0), 0);
+    .filter((o) => o.status === 'active' && o.rewardType === 'flat_credit')
+    .reduce(
+      (sum, o) => sum + Math.max(0, (Number(o.rewardAmount) || 0) - (Number(o.usedAmount) || 0)),
+      0
+    );
   const activeOffersCount = merchantOffers.filter((o) => o.status === 'active').length;
   const expiringSoonCount = offers.filter((o) => {
     if (o.status !== 'active' || !o.expiresAt) return false;
@@ -73,16 +76,16 @@ export default function OffersCreditsView({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!form.title.trim()) return;
+    if (!form.title.trim() || !cards.length) return;
     setSaving(true);
     try {
-      const card = cards.find((c) => c.id === form.cardId);
+      const card = cards.find((c) => c.id === form.cardId) || cards[0];
       const rewardAmount = Math.min(100000, Math.max(0, Number(form.rewardAmount) || 0));
       const maxReward = Math.min(
         100000,
         Math.max(0, Number(form.maxReward) || rewardAmount)
       );
-      await onSaveOffer({
+      const ok = await onSaveOffer({
         cardId: clampStr(form.cardId || card?.id || '', 100),
         cardName: clampStr(card?.name || 'Card', 100),
         kind: form.kind === 'merchant_offer' ? 'merchant_offer' : 'recurring_credit',
@@ -98,7 +101,7 @@ export default function OffersCreditsView({
         expiresAt: clampStr(form.expiresAt, 25),
         status: 'active',
       });
-      setModalOpen(false);
+      if (ok) setModalOpen(false);
     } finally {
       setSaving(false);
     }
@@ -131,7 +134,7 @@ export default function OffersCreditsView({
         </button>
       </div>
 
-      <div className="kpi-strip" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+      <div className="kpi-strip kpi-strip-3">
         <div className="kpi-card">
           <div className="kpi-label">Active Recurring Credits</div>
           <div className="kpi-value sage">{formatCurrency(activeCreditsValue, { decimals: 0 })}</div>
@@ -195,8 +198,8 @@ export default function OffersCreditsView({
 
             return (
               <article key={offer.id} className={`offer-card ${isUsed ? 'used' : ''}`}>
-                <div className="row-between" style={{ alignItems: 'flex-start' }}>
-                  <div>
+                <div className="row-between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
+                  <div style={{ minWidth: 0 }}>
                     <div className="card-issuer-tag">
                       {offer.cardName || 'Card'} · {offer.cadence}
                     </div>
@@ -204,7 +207,7 @@ export default function OffersCreditsView({
                       {offer.title}
                     </h3>
                   </div>
-                  <span className="badge badge-gold mono">{renderRewardText(offer)}</span>
+                  <span className="badge badge-gold mono badge-nowrap">{renderRewardText(offer)}</span>
                 </div>
 
                 <div className="row" style={{ gap: 6 }}>
@@ -282,7 +285,7 @@ export default function OffersCreditsView({
               type="submit"
               form="offer-form"
               className="btn btn-primary"
-              disabled={saving || !form.title.trim()}
+              disabled={saving || !form.title.trim() || !cards.length}
             >
               {saving ? 'Saving...' : 'Save Entry'}
             </button>
@@ -290,6 +293,11 @@ export default function OffersCreditsView({
         }
       >
         <form id="offer-form" className="stack" onSubmit={handleSubmit}>
+          {!cards.length && (
+            <div className="inline-warning">
+              Add a card in My Wallet first to attach offers or statement credits to a card.
+            </div>
+          )}
           <div className="form-grid-2">
             <div className="field">
               <label htmlFor="off-kind" className="field-label">
@@ -319,13 +327,18 @@ export default function OffersCreditsView({
                 id="off-card"
                 className="select"
                 value={form.cardId}
+                disabled={!cards.length}
                 onChange={(e) => setForm((p) => ({ ...p, cardId: e.target.value }))}
               >
-                {cards.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
+                {cards.length === 0 ? (
+                  <option value="">No cards in wallet</option>
+                ) : (
+                  cards.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
           </div>

@@ -1224,7 +1224,7 @@ export function auditTransactions({ cards = [], transactions = [], offers = [] }
     .slice(0, 10);
 
   const topCategories = [...categoryAgg.values()]
-    .sort((a, b) => b.missedUsd - a.missedUsd || b.spentUsd - a.spentUsd);
+    .sort((a, b) => b.spentUsd - a.spentUsd || b.missedUsd - a.missedUsd);
 
   const habitLeaks = [...habitAgg.values()]
     .filter((h) => h.count >= 2 || h.missedUsd >= 4)
@@ -1420,7 +1420,7 @@ export function buildCoachingPlan({
       detail: `You've spent $${round2(spent)} of $${round2(target)} toward a ~$${round2(bonusValue)} welcome bonus`
         + (daysLeft != null ? ` with ${Math.max(0, daysLeft)} days left (~$${dailyPace}/day needed).` : '.'),
       actionSteps: [
-        `Toggle "Prioritize Welcome Bonus" in Recommend for non-bonus-category bills until $${round2(remaining)} is met.`,
+        `Toggle "Bonus focus" in Quick Ask & Coach for non-bonus-category bills until $${round2(remaining)} is met.`,
         daysLeft != null && daysLeft <= 30
           ? `Route upcoming recurring bills (utilities, insurance, groceries) onto ${card.name} to hit the deadline.`
           : `Track monthly spend pacing so you don't rush purchases near the deadline.`,
@@ -1530,20 +1530,72 @@ function extractAmountFromQuestion(q) {
   return 50;
 }
 
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function titleCaseMerchant(str) {
+  return str.replace(/\b([a-z])/g, (_, ch) => ch.toUpperCase());
+}
+
 function extractMerchantFromQuestion(q) {
   const norm = normalizeText(q);
-  // 1. Check known merchant rules first
+  // 1. Check known merchant rules first using regex match on original text so punctuation offsets never corrupt slices
   for (const [needle] of MERCHANT_RULES) {
     const clean = needle.trim();
     if (clean.length >= 3 && norm.includes(clean)) {
-      const idx = norm.indexOf(clean);
-      return q.slice(idx, idx + clean.length).replace(/['’]s$/i, '');
+      const words = clean.split(/\s+/).map(escapeRegex);
+      const pattern = new RegExp(words.join("[\\s'’.-]+"), 'i');
+      const match = q.match(pattern);
+      if (match) {
+        return match[0].trim();
+      }
+      return titleCaseMerchant(clean);
     }
   }
   // 2. Fallback regex "at <merchant>"
   const atMatch = q.match(/\bat\s+([A-Za-z0-9&'. -]{2,35}?)(?:\s+(?:spend|spending|for|buying|paying|with|\$|\d)|\?|$)/i);
   if (atMatch) return atMatch[1].trim();
   return '';
+}
+
+function inferCategoryFromQuestion(q) {
+  const viaMerchant = inferCategory(q);
+  if (viaMerchant !== 'other') return viaMerchant;
+  if (/\b(dinner|lunch|breakfast|brunch|restaurant|dining|takeout|cafe|coffee|bistro|bar|pizza|sushi|burger|tacos?|eat(?:ing)? out)\b/i.test(q)) {
+    return 'dining';
+  }
+  if (/\b(grocer(?:y|ies)|supermarket|food shop(?:ping)?)\b/i.test(q)) {
+    return 'groceries';
+  }
+  if (/\b(flights?|airfare|airlines?|plane tickets?)\b/i.test(q)) {
+    return 'flights';
+  }
+  if (/\b(hotels?|lodging|resorts?|airbnb)\b/i.test(q)) {
+    return 'hotels';
+  }
+  if (/\b(travel|vacation|rental cars?)\b/i.test(q)) {
+    return 'travel';
+  }
+  if (/\b(gas|fuel|ev charg(?:ing|er))\b/i.test(q)) {
+    return 'gas';
+  }
+  if (/\b(transit|rideshare|subway|train|commut(?:e|ing)|parking|tolls?)\b/i.test(q)) {
+    return 'transit';
+  }
+  if (/\b(streaming|subscriptions?)\b/i.test(q)) {
+    return 'streaming';
+  }
+  if (/\b(drugstores?|pharmacy|prescriptions?)\b/i.test(q)) {
+    return 'drugstores';
+  }
+  if (/\b(rent|apartment lease)\b/i.test(q)) {
+    return 'rent';
+  }
+  if (/\b(online shopping|electronics|apparel|clothes)\b/i.test(q)) {
+    return 'online_shopping';
+  }
+  return 'other';
 }
 
 /**
@@ -1554,7 +1606,11 @@ export function answerQuickQuestion({ question = '', cards = [], transactions = 
   const plan = buildCoachingPlan({ cards, transactions, offers });
   const coachingHighlights = plan.slice(0, 3);
 
-  if (/auto[- ]?(redeem|statement|credit)|statement credit|cash\s*back|cpp|point value|transfer partner|losing value/i.test(q)) {
+  const isRedemptionAuditQuery = /auto[- ]?(redeem|statement|credit)|statement credit|losing (?:money|value)|transfer partner|cpp/i.test(q);
+  const isCashBackQuery = /\bcash\s*back\b|\bpoint value\b/i.test(q);
+  const isExplicitCardPick = /\b(which card|what card|best card|should i use|swipe|pay(?:ing)? (?:at|for)|spend(?:ing)?\s+\$?\d)/i.test(q);
+
+  if (isRedemptionAuditQuery || (isCashBackQuery && !isExplicitCardPick)) {
     const redemptionItems = plan.filter((i) => i.category === 'redemption');
     const answer = redemptionItems.length
       ? `I found ${redemptionItems.length} redemption optimization${redemptionItems.length === 1 ? '' : 's'}: ${redemptionItems.map((i) => `${i.title} (~$${i.estimatedAnnualImpactUsd.toFixed(0)} impact)`).join('; ')}. ${redemptionItems[0].detail}`
@@ -1567,7 +1623,7 @@ export function answerQuickQuestion({ question = '', cards = [], transactions = 
     };
   }
 
-  if (/credit|offer|expir|perk|coupon|unused/i.test(q)) {
+  if (!isExplicitCardPick && /credit|offer|expir|perk|coupon|unused/i.test(q)) {
     const offerItems = plan.filter((i) => i.category === 'offers' || i.category === 'credits');
     const answer = offerItems.length
       ? `You have ${offerItems.length} expiring offer${offerItems.length === 1 ? '' : 's'}/credit${offerItems.length === 1 ? '' : 's'} to use soon: ${offerItems.slice(0, 3).map((i) => `${i.title} (${i.detail})`).join(' ')}`
@@ -1580,7 +1636,7 @@ export function answerQuickQuestion({ question = '', cards = [], transactions = 
     };
   }
 
-  if (/audit|missed|habit|leak|summary|spend(ing)? report|how am i doing|annual fee|coach|plan/i.test(q)) {
+  if (!isExplicitCardPick && /audit|missed|habit|leak|summary|spend(ing)? report|how am i doing|annual fee|coach|plan/i.test(q)) {
     const audit = auditTransactions({ cards, transactions, offers });
     const topLeak = audit.habitLeaks[0];
     const answer = `Across $${audit.totalSpentUsd.toFixed(2)} of tracked spend, you earned $${audit.totalEarnedUsd.toFixed(2)} vs $${audit.totalOptimalUsd.toFixed(2)} optimal ($${audit.totalMissedUsd.toFixed(2)} missed, ~$${audit.annualizedMissedUsd.toFixed(0)}/yr annualized).`
@@ -1596,8 +1652,10 @@ export function answerQuickQuestion({ question = '', cards = [], transactions = 
   // Default: card recommendation query
   const amount = extractAmountFromQuestion(q);
   const merchant = extractMerchantFromQuestion(q);
+  const inferredFromQ = !merchant ? inferCategoryFromQuestion(q) : 'other';
+  const category = !merchant && inferredFromQ !== 'other' ? inferredFromQ : undefined;
   const prioritizeWelcomeBonus = /welcome|bonus|sub|minimum spend/i.test(q);
-  const rec = recommendCard({ cards, offers, transactions, merchant, amount, prioritizeWelcomeBonus });
+  const rec = recommendCard({ cards, offers, transactions, merchant, category, amount, prioritizeWelcomeBonus });
   const best = rec.best;
 
   const answer = best
