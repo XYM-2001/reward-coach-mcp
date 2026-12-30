@@ -9,7 +9,7 @@ RewardCoach is designed to feel like a calm, trustworthy personal finance instru
 | Require full bank logins up front before showing any value | Start with card names only (30-second multi-select picker); CSV and bank sync are optional |
 | Bury auto-statement-credit losses under generic point totals | Explicitly detect transferable points stuck on auto statement credit and offer a 1-click fix |
 | Lock recommendations inside a mobile app | Expose all 8 tools via stateless Streamable HTTP MCP so users ask right inside Antigravity, Claude, or ChatGPT |
-| Force extra LLM subscriptions for chat | Zero-token built-in coach + MCP reuse of existing assistant allowance (\$0 extra API fees) |
+| Force extra LLM subscriptions for chat | Zero-token built-in coach + MCP reuse of existing assistant allowance ($0 extra API fees) |
 | Clutter signed-out screens with fake forms and sample buttons | Calm Welcome screen when signed out; real, actionable tools only after sign-in |
 
 ## End-to-End User Journey
@@ -40,7 +40,7 @@ flowchart LR
 ### 3. Instant Value on Home (`QuickAskCoach.jsx`)
 - Starts clean with no hardcoded fake merchant.
 - **When idle**: renders **Your best card by category** (`Dining`, `Groceries`, `Travel`, `Flights`, `Gas & EV`, `Everything Else`) showing realistic mini card art, winning card name, multiplier, and effective return percentage.
-- **When searching or tapping a category pill**: switches smoothly (via `useDeferredValue`) to the full `Recommended` winner card, reasons, warnings, 1-click **Log \$X swipe**, and ranked `Other cards` comparison.
+- **When searching or tapping a category pill**: switches smoothly (via `useDeferredValue`) to the full `Recommended` winner card, reasons, warnings, 1-click **Log $X swipe**, and ranked `Other cards` comparison.
 - **Conditional controls**: `Bonus focus` appears only if the user actually carries a card with an active welcome bonus. The **Ask coach** model dropdown appears only if an external BYOK key is unlocked.
 - **Gentle next step**: when no transactions exist yet, a single dismissible line invites the user to click **Import CSV**.
 

@@ -1,6 +1,6 @@
 # MCP Integration Guide
 
-RewardCoach exposes a stateless **Streamable HTTP** [Model Context Protocol](https://modelcontextprotocol.io) endpoint at `<YOUR_SERVICE_URL>/mcp`. Connecting it lets Antigravity, Claude, ChatGPT, or any compatible AI assistant inspect your wallet, pick the best card before you pay, audit missed rewards, and optionally log purchases — using your existing assistant allowance with **\$0 extra API fees**.
+RewardCoach exposes a stateless **Streamable HTTP** [Model Context Protocol](https://modelcontextprotocol.io) endpoint at `<YOUR_SERVICE_URL>/mcp`. Connecting it lets Antigravity, Claude, ChatGPT, or any compatible AI assistant inspect your wallet, pick the best card before you pay, audit missed rewards, and optionally log purchases — using your existing assistant allowance with **$0 extra API fees**.
 
 > **Transport Note:** RewardCoach uses **Streamable HTTP** (`POST /mcp`, stateless `sessionIdGenerator: undefined`). Legacy HTTP+SSE (`/sse`) is not used. `GET /mcp` and `DELETE /mcp` return HTTP `405`, and `OPTIONS /mcp` handles CORS preflight.
 
@@ -48,11 +48,11 @@ Configure a custom remote MCP server using:
 
 ### Example Prompts to Try
 
-- *"I'm going to dinner for \$85, which card should I use?"*
+- *"I'm going to dinner for $85, which card should I use?"*
 - *"Am I losing value on auto statement credits?"*
 - *"Audit my missed rewards from the last 30 days."*
 - *"Which credits or merchant offers expire soon?"*
-- *(Write scope only)* *"Log a \$24.50 lunch at Sweetgreen on my Amex Gold today."*
+- *(Write scope only)* *"Log a $24.50 lunch at Sweetgreen on my Amex Gold today."*
 
 ---
 

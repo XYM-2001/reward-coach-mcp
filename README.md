@@ -11,7 +11,7 @@ RewardCoach is a privacy-first credit card rewards optimizer, spending coach, ze
 | **Instant Card Picks** | Live merchant search, 1-tap category pills, and an always-ready **Your best card by category** cheat sheet tuned to your multipliers, point valuations (CPP), monthly caps, active offers, and optional welcome-bonus focus. |
 | **Redemption Rescue** | Automatically detects transferable-currency cards (Ultimate Rewards, Membership Rewards, Capital One Miles, ThankYou, Bilt) stuck on `auto_statement_credit` or low-CPP cashback, quantifies the yearly dollar loss, and offers a 1-click **Switch to Transfer Partners** fix. |
 | **Zero-Clutter Onboarding** | Signed-out visitors see only a calm Welcome screen with zero unauthenticated database reads. New signed-in wallets open an inline multi-select picker covering 25+ US cards and atomically seed built-in recurring credits in one batch write. |
-| **Agent-Native MCP Server** | Stateless Streamable HTTP `/mcp` endpoint with 8 owner-scoped tools and SHA-256-hashed revocable bearer tokens (`read` or `read` + `write`). Use your existing Antigravity / Claude / ChatGPT allowance with \$0 extra API fees. |
+| **Agent-Native MCP Server** | Stateless Streamable HTTP `/mcp` endpoint with 8 owner-scoped tools and SHA-256-hashed revocable bearer tokens (`read` or `read` + `write`). Use your existing Antigravity / Claude / ChatGPT allowance with $0 extra API fees. |
 | **Zero-Knowledge Privacy** | Never enter a card number, CVV, or bank login. Optional bank sync tokens (SimpleFIN Bridge / Plaid) and BYOK AI keys are encrypted in the browser with **PBKDF2-SHA256 (310,000 iterations)** + **AES-256-GCM** before saving — or run in **session-only mode** in memory. |
 
 ## Core Capabilities
@@ -48,7 +48,7 @@ See [Performance & Optimization](docs/PERFORMANCE_AND_OPTIMIZATION.md) for full 
 1. Open your deployed app at `<YOUR_SERVICE_URL>` and click **Sign in with Google**.
 2. On **Home** (or **Cards**), select the credit cards in your wallet and click **Add N cards** — built-in recurring statement credits are seeded atomically.
 3. Click **Import CSV** in **Spending** to drop a statement from Chase, Amex, Capital One, Citi, Discover, or Apple Card (parsed locally; bill payments skipped).
-4. Open **Connect → AI Assistants**, click **Connect Antigravity**, copy the pre-filled JSON snippet into your MCP client config, and ask: *"I'm going to dinner for \$85, which card should I use?"*
+4. Open **Connect → AI Assistants**, click **Connect Antigravity**, copy the pre-filled JSON snippet into your MCP client config, and ask: *"I'm going to dinner for $85, which card should I use?"*
 
 ## MCP Tools (`/mcp`)
 
