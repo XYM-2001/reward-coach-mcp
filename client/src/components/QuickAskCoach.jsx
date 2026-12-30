@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Fragment, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -7,8 +7,10 @@ import {
   ChevronUp,
   Send,
   Tag,
+  Upload,
   X,
 } from 'lucide-react';
+import CardPickerGrid from './CardPickerGrid.jsx';
 import {
   MiniCardArt,
   categoryLabel,
@@ -17,18 +19,30 @@ import {
   formatPct,
 } from './Modal.jsx';
 
-const QUICK_EXAMPLES = [
-  { label: "Trader Joe's", amount: 92 },
-  { label: 'Whole Foods', amount: 145 },
-  { label: 'Sweetgreen', amount: 22 },
-  { label: 'Delta Air Lines', shortLabel: 'Delta', amount: 480 },
+const QUICK_CATEGORIES = [
+  { id: 'dining', label: 'Dining' },
+  { id: 'groceries', label: 'Groceries' },
+  { id: 'flights', label: 'Flights' },
+  { id: 'hotels', label: 'Hotels' },
+  { id: 'gas', label: 'Gas' },
+  { id: 'online_shopping', label: 'Online' },
+  { id: 'other', label: 'Everything Else' },
+];
+
+const CHEAT_SHEET_CATEGORIES = [
+  { id: 'dining', label: 'Dining' },
+  { id: 'groceries', label: 'Groceries' },
+  { id: 'travel', label: 'Travel' },
+  { id: 'flights', label: 'Flights' },
+  { id: 'gas', label: 'Gas & EV' },
+  { id: 'other', label: 'Everything Else' },
 ];
 
 const LLM_PROVIDERS = [
   { id: 'builtin', label: 'Built-in coach' },
-  { id: 'gemini', label: 'Gemini', defaultModel: 'gemini-helium' },
-  { id: 'openai', label: 'OpenAI', defaultModel: 'gpt-4o-mini' },
-  { id: 'anthropic', label: 'Anthropic', defaultModel: 'claude-sonnet-4-5' },
+  { id: 'gemini', label: 'Gemini' },
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'anthropic', label: 'Anthropic' },
   { id: 'custom', label: 'Custom API' },
 ];
 
@@ -55,33 +69,38 @@ export default function QuickAskCoach({
   offers,
   transactions,
   categories,
+  catalog,
+  audit,
   coachingPlan,
   completedActionMap,
   onSetCoachingStatus,
   onLogPurchase,
+  onAddCardsBatch,
   recommendCard,
   inferCategory,
   answerQuickQuestion,
   vaultSecrets,
   vaultUnlocked,
   user,
-  onLoadStarterWallet,
   apiFetch,
   onNavigate,
   onToast,
 }) {
   const merchantId = useId();
   const amountId = useId();
-  const categoryId = useId();
   const providerId = useId();
   const chatInputId = useId();
   const chatEndRef = useRef(null);
 
-  const [merchant, setMerchant] = useState("Trader Joe's");
-  const [amountInput, setAmountInput] = useState('92');
+  const [merchant, setMerchant] = useState('');
+  const [amountInput, setAmountInput] = useState('50');
   const [categoryOverride, setCategoryOverride] = useState('');
   const [prioritizeWelcomeBonus, setPrioritizeWelcomeBonus] = useState(false);
   const [loggingSwipe, setLoggingSwipe] = useState(false);
+  const [dismissedCsvHint, setDismissedCsvHint] = useState(false);
+
+  const deferredMerchant = useDeferredValue(merchant);
+  const deferredAmountInput = useDeferredValue(amountInput);
 
   const [expandedSteps, setExpandedSteps] = useState(() => new Set());
   const [showAllActions, setShowAllActions] = useState(false);
@@ -103,34 +122,87 @@ export default function QuickAskCoach({
     }
   }, [messages.length, chatBusy]);
 
-  const numericAmount = useMemo(() => {
-    const parsed = parseFloat(amountInput);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 50;
-  }, [amountInput]);
-
-  const detectedCategory = useMemo(
-    () => (merchant.trim() ? inferCategory(merchant.trim()) : 'other'),
-    [inferCategory, merchant]
+  const hasWelcomeBonus = useMemo(
+    () => cards.some((c) => Boolean(c.welcomeBonus?.active)),
+    [cards]
   );
 
+  const getVaultProviderConfig = (provider) => {
+    if (!vaultUnlocked || !vaultSecrets?.llm) return null;
+    const cfg = vaultSecrets.llm[provider];
+    if (!cfg) return null;
+    if (provider === 'custom') return cfg.baseUrl && cfg.apiKey ? cfg : null;
+    return cfg.apiKey ? cfg : null;
+  };
+
+  const unlockedProviders = useMemo(() => {
+    if (!vaultUnlocked || !vaultSecrets?.llm) return [];
+    return LLM_PROVIDERS.filter((opt) => {
+      if (opt.id === 'builtin') return false;
+      const cfg = vaultSecrets.llm[opt.id];
+      return opt.id === 'custom'
+        ? Boolean(cfg?.baseUrl && cfg?.apiKey)
+        : Boolean(cfg?.apiKey);
+    });
+  }, [vaultUnlocked, vaultSecrets]);
+
+  const activeProvider =
+    selectedProvider !== 'builtin' && unlockedProviders.some((p) => p.id === selectedProvider)
+      ? selectedProvider
+      : 'builtin';
+
+  const numericAmount = useMemo(() => {
+    const parsed = parseFloat(deferredAmountInput);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 50;
+  }, [deferredAmountInput]);
+
+  const hasActiveQuery = Boolean(deferredMerchant.trim() || categoryOverride);
+
+  const detectedCategory = useMemo(
+    () => (deferredMerchant.trim() ? inferCategory(deferredMerchant.trim()) : 'other'),
+    [inferCategory, deferredMerchant]
+  );
+
+  const cheatSheet = useMemo(() => {
+    if (!cards.length || hasActiveQuery) return [];
+    return CHEAT_SHEET_CATEGORIES.map((cat) => {
+      const rec = recommendCard({
+        cards,
+        offers,
+        transactions,
+        merchant: '',
+        category: cat.id,
+        amount: 100,
+        prioritizeWelcomeBonus: hasWelcomeBonus && prioritizeWelcomeBonus,
+      });
+      return {
+        ...cat,
+        best: rec.best,
+        cardObj: cards.find((c) => c.id === rec.best?.cardId) || rec.best,
+      };
+    }).filter((entry) => Boolean(entry.best));
+  }, [cards, offers, transactions, hasActiveQuery, hasWelcomeBonus, prioritizeWelcomeBonus, recommendCard]);
+
   const recommendationResult = useMemo(() => {
-    if (!cards.length) return null;
+    if (!cards.length || !hasActiveQuery) return null;
     return recommendCard({
       cards,
       offers,
       transactions,
-      merchant: merchant.trim(),
+      merchant: deferredMerchant.trim(),
       category: categoryOverride || undefined,
       amount: numericAmount,
-      prioritizeWelcomeBonus,
+      prioritizeWelcomeBonus: hasWelcomeBonus && prioritizeWelcomeBonus,
     });
   }, [
     cards,
     offers,
     transactions,
-    merchant,
+    hasActiveQuery,
+    deferredMerchant,
     categoryOverride,
     numericAmount,
+    hasWelcomeBonus,
     prioritizeWelcomeBonus,
     recommendCard,
   ]);
@@ -162,31 +234,6 @@ export default function QuickAskCoach({
     });
   };
 
-  const getVaultProviderConfig = (provider) => {
-    if (!vaultUnlocked || !vaultSecrets?.llm) return null;
-    const cfg = vaultSecrets.llm[provider];
-    if (!cfg) return null;
-    if (provider === 'custom') return cfg.baseUrl && cfg.apiKey ? cfg : null;
-    return cfg.apiKey ? cfg : null;
-  };
-
-  const providerOptions = useMemo(
-    () =>
-      LLM_PROVIDERS.map((opt) => {
-        if (opt.id === 'builtin') return { id: opt.id, label: opt.label };
-        const cfg = vaultUnlocked && vaultSecrets?.llm ? vaultSecrets.llm[opt.id] : null;
-        const ready =
-          opt.id === 'custom'
-            ? Boolean(cfg?.baseUrl && cfg?.apiKey)
-            : Boolean(cfg?.apiKey);
-        return {
-          id: opt.id,
-          label: ready ? `${opt.label} (Ready)` : opt.label,
-        };
-      }),
-    [vaultUnlocked, vaultSecrets]
-  );
-
   const handleLogRecommended = async () => {
     if (!best || !onLogPurchase || loggingSwipe) return;
     setLoggingSwipe(true);
@@ -194,7 +241,8 @@ export default function QuickAskCoach({
       await onLogPurchase({
         cardId: best.cardId,
         cardName: best.cardName,
-        merchant: merchant.trim() || categoryLabel(categoryOverride || detectedCategory, categories),
+        merchant:
+          merchant.trim() || categoryLabel(categoryOverride || detectedCategory, categories),
         category: categoryOverride || recommendationResult?.inferredCategory || detectedCategory,
         amount: numericAmount,
         date: new Date().toISOString().slice(0, 10),
@@ -215,12 +263,14 @@ export default function QuickAskCoach({
     setChatBusy(true);
 
     try {
-      if (selectedProvider === 'builtin') {
+      if (activeProvider === 'builtin') {
         const localReply = answerQuickQuestion({
           question: prompt,
           cards,
           transactions,
           offers,
+          precomputedAudit: audit,
+          precomputedPlan: coachingPlan,
         });
         let text = localReply.answer;
         if (localReply.intent !== 'recommend') {
@@ -239,52 +289,29 @@ export default function QuickAskCoach({
           { id: `a-${Date.now()}`, role: 'assistant', text },
         ]);
       } else {
-        const provCfg = getVaultProviderConfig(selectedProvider);
-        if (!user) {
-          const fallback = answerQuickQuestion({
-            question: prompt,
-            cards,
-            transactions,
-            offers,
-          });
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `a-${Date.now()}`,
-              role: 'assistant',
-              text: `${fallback.answer}\n\nSign in and add your ${selectedProvider} key in Connect to use external models.`,
-            },
-          ]);
-        } else if (!provCfg) {
-          onToast(`Add and unlock your ${selectedProvider} key in Connect first.`, 'error');
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `a-${Date.now()}`,
-              role: 'assistant',
-              text: `No ${selectedProvider} key is unlocked yet. Open Connect → AI Models & Vault, or switch back to Built-in coach.`,
-            },
-          ]);
-        } else {
-          const data = await apiFetch('/api/coach/chat', {
-            method: 'POST',
-            body: JSON.stringify({
-              question: prompt,
-              provider: selectedProvider,
-              model: provCfg.model || undefined,
-              apiKey: provCfg.apiKey,
-              customBaseUrl: selectedProvider === 'custom' ? provCfg.baseUrl : undefined,
-            }),
-          });
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `a-${Date.now()}`,
-              role: 'assistant',
-              text: data?.reply || data?.answer || 'No response returned.',
-            },
-          ]);
+        const provCfg = getVaultProviderConfig(activeProvider);
+        if (!user || !provCfg) {
+          onToast(`Unlock your ${activeProvider} key in Connect first.`, 'error');
+          return;
         }
+        const data = await apiFetch('/api/coach/chat', {
+          method: 'POST',
+          body: JSON.stringify({
+            question: prompt,
+            provider: activeProvider,
+            model: provCfg.model || undefined,
+            apiKey: provCfg.apiKey,
+            customBaseUrl: activeProvider === 'custom' ? provCfg.baseUrl : undefined,
+          }),
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant',
+            text: data?.reply || data?.answer || 'No response returned.',
+          },
+        ]);
       }
     } catch (err) {
       setMessages((prev) => [
@@ -305,78 +332,29 @@ export default function QuickAskCoach({
     await sendQuestion(chatInput);
   };
 
-  // New signed-in account with empty wallet: calm 3-step onboarding
-  if (user && cards.length === 0) {
+  // Effortless inline multi-select onboarding for empty wallets
+  if (cards.length === 0) {
     return (
-      <div className="stack" style={{ gap: 22 }}>
+      <div className="stack" style={{ gap: 20 }}>
         <div className="page-header">
           <div>
-            <h1 className="page-title">Get started</h1>
+            <h1 className="page-title">Pick the cards in your wallet</h1>
             <p className="page-subtitle">
-              Three quick steps to start picking your highest-earning card.
+              Select everything you carry to get instant picks. Never enter card numbers or bank
+              logins.
             </p>
           </div>
         </div>
 
-        <div className="step-strip">
-          <div className="step-strip-item">
-            <span className="step-num">1</span>
-            <div className="step-title">Add your cards</div>
-            <p className="step-desc">
-              Pick from 26 US cards by name only. Never enter a card number or login.
-            </p>
-            <div className="row" style={{ marginTop: 8 }}>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => onNavigate('wallet')}
-              >
-                Add first card
-              </button>
-              {onLoadStarterWallet && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={onLoadStarterWallet}
-                >
-                  Load sample cards
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="step-strip-item">
-            <span className="step-num">2</span>
-            <div className="step-title">Import spending</div>
-            <p className="step-desc">
-              Upload a CSV statement in Spending or optionally link a bank in Connect.
-            </p>
-            <div style={{ marginTop: 8 }}>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => onNavigate('audit')}
-              >
-                Go to Spending
-              </button>
-            </div>
-          </div>
-          <div className="step-strip-item">
-            <span className="step-num">3</span>
-            <div className="step-title">Connect your assistant</div>
-            <p className="step-desc">
-              Create one private link in Connect and paste it into Antigravity or another AI tool.
-            </p>
-            <div style={{ marginTop: 8 }}>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => onNavigate('assistants')}
-              >
-                Open Connect
-              </button>
-            </div>
-          </div>
-        </div>
+        <section className="panel">
+          <CardPickerGrid
+            catalog={catalog}
+            categories={categories}
+            existingCards={cards}
+            onAddCardsBatch={onAddCardsBatch}
+            onOpenCustomCard={() => onNavigate('wallet-custom')}
+          />
+        </section>
       </div>
     );
   }
@@ -384,27 +362,55 @@ export default function QuickAskCoach({
   const userHasChatted = messages.some((m) => m.role === 'user');
 
   return (
-    <div className="stack" style={{ gap: 22 }}>
+    <div className="stack" style={{ gap: 20 }}>
       <div className="page-header">
         <div>
           <h1 className="page-title">Best card to use</h1>
           <p className="page-subtitle">
-            Enter a store and amount to see which card earns the most.
+            Search any store, tap a category, or glance at your top picks below.
           </p>
         </div>
       </div>
 
+      {transactions.length === 0 && !dismissedCsvHint && (
+        <div className="subtle-next-step" role="region" aria-label="Next step">
+          <div className="row" style={{ gap: 8 }}>
+            <Upload size={14} style={{ color: 'var(--brand-primary)', flexShrink: 0 }} aria-hidden="true" />
+            <span className="small secondary">
+              Import a bank CSV to spot missed rewards and recurring leaks.
+            </span>
+          </div>
+          <div className="row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => onNavigate('audit-csv')}
+            >
+              Import CSV
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              aria-label="Dismiss tip"
+              onClick={() => setDismissedCsvHint(true)}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <section className="hero-ask" aria-label="Instant card picker">
-        <div className="hero-controls">
+        <div className="hero-controls hero-controls-simple">
           <div className="field">
             <label htmlFor={merchantId} className="field-label">
-              Merchant
+              Where are you buying?
             </label>
             <input
               id={merchantId}
               className="input"
               type="text"
-              placeholder="Store or category, e.g. Trader Joe's"
+              placeholder="Store or restaurant, e.g. Whole Foods, Delta..."
               value={merchant}
               onChange={(e) => setMerchant(e.target.value)}
             />
@@ -427,57 +433,87 @@ export default function QuickAskCoach({
               />
             </div>
           </div>
-          <div className="field">
-            <label htmlFor={categoryId} className="field-label">
-              Category
-            </label>
-            <select
-              id={categoryId}
-              className="select"
-              value={categoryOverride}
-              onChange={(e) => setCategoryOverride(e.target.value)}
+          {hasWelcomeBonus && (
+            <label
+              className={`toggle-pill ${prioritizeWelcomeBonus ? 'active' : ''}`}
+              style={{ height: 37 }}
             >
-              <option value="">
-                Auto: {categoryLabel(detectedCategory, categories)}
-              </option>
-              {categories.map((cat) => (
-                <option key={cat.id} value={cat.id}>
-                  {cat.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <label
-            className={`toggle-pill ${prioritizeWelcomeBonus ? 'active' : ''}`}
-            style={{ height: 37 }}
-          >
-            <input
-              type="checkbox"
-              checked={prioritizeWelcomeBonus}
-              onChange={(e) => setPrioritizeWelcomeBonus(e.target.checked)}
-            />
-            <span>Bonus focus</span>
-          </label>
+              <input
+                type="checkbox"
+                checked={prioritizeWelcomeBonus}
+                onChange={(e) => setPrioritizeWelcomeBonus(e.target.checked)}
+              />
+              <span>Bonus focus</span>
+            </label>
+          )}
         </div>
 
-        <div className="quick-chips" aria-label="Quick examples">
-          {QUICK_EXAMPLES.map((m) => (
+        <div className="quick-chips" aria-label="Quick categories">
+          {QUICK_CATEGORIES.map((cat) => {
+            const active = categoryOverride === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                className={`chip-btn ${active ? 'active' : ''}`}
+                onClick={() => {
+                  if (active) {
+                    setCategoryOverride('');
+                  } else {
+                    setCategoryOverride(cat.id);
+                  }
+                }}
+              >
+                {cat.label}
+              </button>
+            );
+          })}
+          {hasActiveQuery && (
             <button
-              key={m.label}
               type="button"
-              className={`chip-btn ${merchant === m.label ? 'active' : ''}`}
+              className="btn-link small"
+              style={{ marginLeft: 4 }}
               onClick={() => {
-                setMerchant(m.label);
-                setAmountInput(String(m.amount));
+                setMerchant('');
                 setCategoryOverride('');
               }}
             >
-              {m.shortLabel || m.label} · ${m.amount}
+              Clear
             </button>
-          ))}
+          )}
         </div>
 
-        {best && (
+        {!hasActiveQuery && cheatSheet.length > 0 && (
+          <div className="cheat-sheet-section">
+            <div className="runner-heading">
+              <span>Your best card by category</span>
+              <span className="small muted">Tap any category to compare</span>
+            </div>
+            <div className="cheat-sheet-grid">
+              {cheatSheet.map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  className="cheat-sheet-item"
+                  onClick={() => setCategoryOverride(entry.id)}
+                >
+                  <div className="cheat-sheet-cat">{entry.label}</div>
+                  <div className="cheat-sheet-card-row">
+                    <MiniCardArt card={entry.cardObj} size="sm" />
+                    <div className="cheat-sheet-meta">
+                      <div className="cheat-sheet-card-name">{entry.best.cardName}</div>
+                      <div className="small positive num">
+                        {entry.best.multiplier}x · {formatPct(entry.best.effectivePct)}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {hasActiveQuery && best && (
           <div className="winner-layout">
             <div className="winner-col">
               <div className="winner-top">
@@ -485,7 +521,11 @@ export default function QuickAskCoach({
                   <MiniCardArt card={bestCardObj || best} size="md" />
                   <div style={{ minWidth: 0 }}>
                     <div className="small muted" style={{ fontWeight: 500 }}>
-                      Recommended
+                      Recommended ·{' '}
+                      {categoryLabel(
+                        categoryOverride || recommendationResult?.inferredCategory || detectedCategory,
+                        categories
+                      )}
                     </div>
                     <div className="winner-card-name">{best.cardName}</div>
                     <div className="small muted">
@@ -757,21 +797,26 @@ export default function QuickAskCoach({
         <section className="panel" aria-label="Ask coach">
           <div className="panel-header">
             <h2 className="panel-title">Ask coach</h2>
-            <label htmlFor={providerId} className="sr-only">
-              Model
-            </label>
-            <select
-              id={providerId}
-              className="select select-compact"
-              value={selectedProvider}
-              onChange={(e) => setSelectedProvider(e.target.value)}
-            >
-              {providerOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            {unlockedProviders.length > 0 && (
+              <>
+                <label htmlFor={providerId} className="sr-only">
+                  Model
+                </label>
+                <select
+                  id={providerId}
+                  className="select select-compact"
+                  value={activeProvider}
+                  onChange={(e) => setSelectedProvider(e.target.value)}
+                >
+                  <option value="builtin">Built-in coach</option>
+                  {unlockedProviders.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
           </div>
 
           <div className="chat-thread" aria-live="polite">

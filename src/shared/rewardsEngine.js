@@ -908,6 +908,7 @@ export function recommendCard({
   prioritizeWelcomeBonus = false,
   now = new Date(),
   _offerBudgetMap = null,
+  _spendMap = null,
 } = {}) {
   const safeAmount = Math.max(0, toNumber(amount, 50));
   const explicitCat = category ? normalizeCategory(category) : '';
@@ -916,7 +917,7 @@ export function recommendCard({
     : inferCategory(merchant);
 
   const currentMonth = now.toISOString().slice(0, 7);
-  const spendMap = computeMonthlySpendMap(transactions, currentMonth);
+  const spendMap = _spendMap || computeMonthlySpendMap(transactions, currentMonth);
   const activeOffers = Array.isArray(offers) ? offers.filter((o) => isOfferActive(o, now)) : [];
 
   const recommendations = (Array.isArray(cards) ? cards : []).map((card) => {
@@ -1058,7 +1059,7 @@ export function auditTransactions({ cards = [], transactions = [], offers = [] }
   const indexed = safeTxs.map((tx, idx) => ({ tx, idx }));
   indexed.sort((a, b) => String(a.tx?.date || '').localeCompare(String(b.tx?.date || '')));
 
-  const priorTxs = [];
+  const spendByMonth = new Map();
   const offerBudgetMap = new Map();
   for (const offer of safeOffers) {
     if (!offer?.id) continue;
@@ -1100,16 +1101,23 @@ export function auditTransactions({ cards = [], transactions = [], offers = [] }
     const category = tx?.category ? normalizeCategory(tx.category) : inferCategory(tx?.merchant);
     const merchant = tx?.merchant || 'Unknown Merchant';
     const refDate = Number.isNaN(parsedTime) ? new Date() : new Date(parsedTime);
+    const txMonth = monthKey(txDate);
+    let monthSpendMap = spendByMonth.get(txMonth);
+    if (!monthSpendMap) {
+      monthSpendMap = new Map();
+      spendByMonth.set(txMonth, monthSpendMap);
+    }
 
     const rec = recommendCard({
       cards: safeCards,
       offers: safeOffers,
-      transactions: priorTxs,
+      transactions: [],
       merchant,
       category,
       amount,
       now: refDate,
       _offerBudgetMap: offerBudgetMap,
+      _spendMap: monthSpendMap,
     });
 
     const usedCard = cardById.get(tx?.cardId) || null;
@@ -1131,7 +1139,15 @@ export function auditTransactions({ cards = [], transactions = [], offers = [] }
       }
     }
 
-    priorTxs.push({ ...tx, category, amount });
+    if (amount > 0) {
+      const cid = tx?.cardId || '';
+      const spendKey = `${cid}::${category}`;
+      monthSpendMap.set(spendKey, (monthSpendMap.get(spendKey) || 0) + amount);
+      if (category === 'flights' || category === 'hotels') {
+        const travelKey = `${cid}::travel`;
+        monthSpendMap.set(travelKey, (monthSpendMap.get(travelKey) || 0) + amount);
+      }
+    }
 
     totalSpentUsd = round2(totalSpentUsd + amount);
     totalEarnedUsd = round2(totalEarnedUsd + earnedValueUsd);
@@ -1257,6 +1273,7 @@ export function buildCoachingPlan({
   offers = [],
   completedKeys = [],
   now = new Date(),
+  precomputedAudit = null,
 } = {}) {
   const safeCards = Array.isArray(cards) ? cards : [];
   const safeTxs = Array.isArray(transactions) ? transactions : [];
@@ -1264,7 +1281,7 @@ export function buildCoachingPlan({
   const doneSet = new Set(Array.isArray(completedKeys) ? completedKeys : []);
   const items = [];
 
-  const audit = auditTransactions({ cards: safeCards, transactions: safeTxs, offers: safeOffers });
+  const audit = precomputedAudit || auditTransactions({ cards: safeCards, transactions: safeTxs, offers: safeOffers });
 
   // Estimate transaction date span for annualizing card earn
   const txTimes = safeTxs
@@ -1601,9 +1618,16 @@ function inferCategoryFromQuestion(q) {
 /**
  * Zero-token deterministic Q&A router answering quick wallet, credit, redemption, and audit questions.
  */
-export function answerQuickQuestion({ question = '', cards = [], transactions = [], offers = [] } = {}) {
+export function answerQuickQuestion({
+  question = '',
+  cards = [],
+  transactions = [],
+  offers = [],
+  precomputedAudit = null,
+  precomputedPlan = null,
+} = {}) {
   const q = String(question || '').trim();
-  const plan = buildCoachingPlan({ cards, transactions, offers });
+  const plan = precomputedPlan || buildCoachingPlan({ cards, transactions, offers, precomputedAudit });
   const coachingHighlights = plan.slice(0, 3);
 
   const isRedemptionAuditQuery = /auto[- ]?(redeem|statement|credit)|statement credit|losing (?:money|value)|transfer partner|cpp/i.test(q);
@@ -1637,7 +1661,7 @@ export function answerQuickQuestion({ question = '', cards = [], transactions = 
   }
 
   if (!isExplicitCardPick && /audit|missed|habit|leak|summary|spend(ing)? report|how am i doing|annual fee|coach|plan/i.test(q)) {
-    const audit = auditTransactions({ cards, transactions, offers });
+    const audit = precomputedAudit || auditTransactions({ cards, transactions, offers });
     const topLeak = audit.habitLeaks[0];
     const answer = `Across $${audit.totalSpentUsd.toFixed(2)} of tracked spend, you earned $${audit.totalEarnedUsd.toFixed(2)} vs $${audit.totalOptimalUsd.toFixed(2)} optimal ($${audit.totalMissedUsd.toFixed(2)} missed, ~$${audit.annualizedMissedUsd.toFixed(0)}/yr annualized).`
       + (topLeak ? ` Top leak: ${topLeak.tip}` : ' Your card selection habits look solid.');

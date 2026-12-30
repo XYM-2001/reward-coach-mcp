@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import {
   Check,
+  ChevronRight,
   Copy,
   KeyRound,
   ShieldAlert,
@@ -18,6 +19,8 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
   const [label, setLabel] = useState('Antigravity');
   const [scopeChoice, setScopeChoice] = useState('read');
   const [newToken, setNewToken] = useState(null);
+  const [setupTab, setSetupTab] = useState('antigravity');
+  const [showGuide, setShowGuide] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
 
   const mcpEndpoint =
@@ -54,29 +57,28 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
     }
   };
 
-  const handleGenerate = async (e) => {
-    e.preventDefault();
+  const createToken = async (targetLabel, targetScope) => {
     if (!user) {
       const authed = await onSignIn();
       if (!authed) return;
     }
-    if (!label.trim()) return;
+    const cleanLabel = String(targetLabel || '').trim().slice(0, 80) || 'Antigravity';
     setCreating(true);
     try {
-      const scopes = scopeChoice === 'write' ? ['read', 'write'] : ['read'];
+      const scopes = targetScope === 'write' ? ['read', 'write'] : ['read'];
       const res = await apiFetch('/api/mcp-tokens', {
         method: 'POST',
-        body: JSON.stringify({ label: label.trim().slice(0, 80), scopes }),
+        body: JSON.stringify({ label: cleanLabel, scopes }),
       });
       const plaintext = res?.token || res?.accessToken || '';
       setNewToken({
         token: plaintext,
-        label: res?.label || label.trim(),
+        label: res?.label || cleanLabel,
         scopes: res?.scopes || scopes,
       });
-      setLabel('');
+      setShowGuide(true);
       await loadTokens();
-      onToast('Access token created. Copy it now.');
+      onToast('Connected token created. Copy the setup snippet below.');
     } catch (err) {
       onToast(err?.message || 'Could not generate access token.', 'error');
     } finally {
@@ -96,7 +98,7 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
     }
   };
 
-  const snippetToken = newToken?.token || 'YOUR_ACCESS_TOKEN';
+  const snippetToken = newToken?.token || '<YOUR_MCP_TOKEN>';
   const jsonSnippet = JSON.stringify(
     {
       mcpServers: {
@@ -112,168 +114,260 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
     2
   );
 
+  const examplePrompt = "I'm going to dinner for $85, which card should I use?";
+  const activeTokens = tokens.filter((t) => !t.revoked);
+
   return (
     <div className="stack" style={{ gap: 18 }}>
-      <div className="step-strip">
-        <div className="step-strip-item">
-          <span className="step-num">1</span>
-          <div className="step-title">Add cards &amp; spending</div>
-          <p className="step-desc">
-            Add your cards in Cards, and optionally import a CSV or link a bank.
-          </p>
-        </div>
-        <div className="step-strip-item">
-          <span className="step-num">2</span>
-          <div className="step-title">Create an access token</div>
-          <p className="step-desc">
-            Choose Read-only for advice, or Read + Write to let your assistant log purchases.
-          </p>
-        </div>
-        <div className="step-strip-item">
-          <span className="step-num">3</span>
-          <div className="step-title">Paste into your assistant</div>
-          <p className="step-desc">
-            Add the JSON snippet to Antigravity, Claude, or ChatGPT, then ask which card to use.
-          </p>
-        </div>
-      </div>
-
       <section className="panel">
-        <div className="row-between">
+        <div className="panel-header panel-header-top">
           <div>
-            <h2 className="panel-title">Personal assistant link</h2>
+            <h2 className="panel-title">Connect your AI assistant</h2>
             <p className="panel-desc">
-              Uses your existing Antigravity or assistant allowance with no extra API fees.
+              Ask which card to use directly inside Antigravity, Claude, or ChatGPT using your
+              existing assistant allowance — no extra API fees.
             </p>
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => copyText(mcpEndpoint, 'endpoint')}
-          >
-            {copiedKey === 'endpoint' ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copiedKey === 'endpoint' ? 'Copied' : 'Copy URL'}</span>
-          </button>
+          {activeTokens.length > 0 && (
+            <span className="badge badge-positive num">
+              {activeTokens.length} connected
+            </span>
+          )}
         </div>
-        <pre className="code-block" style={{ marginTop: 12 }}>
-          {mcpEndpoint}
-        </pre>
+
+        <div className="stack" style={{ gap: 14 }}>
+          <div className="row" style={{ gap: 10 }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={creating}
+              onClick={() => createToken('Antigravity', 'read')}
+            >
+              <KeyRound size={15} aria-hidden="true" />
+              <span>{creating ? 'Creating...' : 'Connect Antigravity'}</span>
+            </button>
+            {!showGuide && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setShowGuide(true)}
+              >
+                View setup guide
+              </button>
+            )}
+          </div>
+
+          <details className="advanced-details">
+            <summary>
+              <ChevronRight size={14} aria-hidden="true" />
+              <span>Customize label or allow logging purchases</span>
+            </summary>
+            <div className="advanced-details-body">
+              <div className="form-grid-2">
+                <div className="field">
+                  <label htmlFor={labelId} className="field-label">
+                    Assistant label
+                  </label>
+                  <input
+                    id={labelId}
+                    className="input"
+                    maxLength={80}
+                    value={label}
+                    onChange={(e) => setLabel(e.target.value)}
+                    placeholder="e.g., Antigravity Desktop"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor={scopeId} className="field-label">
+                    Access level
+                  </label>
+                  <select
+                    id={scopeId}
+                    className="select"
+                    value={scopeChoice}
+                    onChange={(e) => setScopeChoice(e.target.value)}
+                  >
+                    <option value="read">Read-only (recommendations &amp; audit)</option>
+                    <option value="write">Read + Write (also log purchases &amp; perks)</option>
+                  </select>
+                </div>
+              </div>
+              <div style={{ marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={creating || !label.trim()}
+                  onClick={() => createToken(label, scopeChoice)}
+                >
+                  Generate custom token
+                </button>
+              </div>
+            </div>
+          </details>
+        </div>
       </section>
 
-      <div className="split-grid">
+      {showGuide && (
         <section className="panel">
           <div className="panel-header panel-header-top">
             <div>
-              <h2 className="panel-title">Create access token</h2>
-              <p className="panel-desc">Stored hashed on the server and shown only once.</p>
+              <h2 className="panel-title">Setup instructions</h2>
+              <p className="panel-desc">
+                {newToken?.token
+                  ? 'Your new token is pre-filled below. Copy it now — it will not be shown again.'
+                  : 'Create a token above to fill in your personal bearer key automatically.'}
+              </p>
+            </div>
+            <div className="tab-bar" role="tablist" aria-label="Setup client">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={setupTab === 'antigravity'}
+                className={`tab-btn ${setupTab === 'antigravity' ? 'active' : ''}`}
+                onClick={() => setSetupTab('antigravity')}
+              >
+                Antigravity
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={setupTab === 'others'}
+                className={`tab-btn ${setupTab === 'others' ? 'active' : ''}`}
+                onClick={() => setSetupTab('others')}
+              >
+                Claude / ChatGPT
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={setupTab === 'raw'}
+                className={`tab-btn ${setupTab === 'raw' ? 'active' : ''}`}
+                onClick={() => setSetupTab('raw')}
+              >
+                URL &amp; Token
+              </button>
             </div>
           </div>
 
-          <form className="stack" onSubmit={handleGenerate}>
-            <div className="field">
-              <label htmlFor={labelId} className="field-label">
-                Label
-              </label>
-              <input
-                id={labelId}
-                className="input"
-                maxLength={80}
-                required
-                value={label}
-                onChange={(e) => setLabel(e.target.value)}
-                placeholder="e.g., Antigravity Desktop"
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor={scopeId} className="field-label">
-                Access level
-              </label>
-              <select
-                id={scopeId}
-                className="select"
-                value={scopeChoice}
-                onChange={(e) => setScopeChoice(e.target.value)}
-              >
-                <option value="read">Read-only (recommendations, audit, perks)</option>
-                <option value="write">Read + Write (also log purchases &amp; perks)</option>
-              </select>
-            </div>
-
-            <button type="submit" className="btn btn-primary" disabled={creating}>
-              <KeyRound size={14} aria-hidden="true" />
-              <span>
-                {!user
-                  ? 'Sign in to create token'
-                  : creating
-                    ? 'Creating...'
-                    : 'Generate token'}
-              </span>
-            </button>
-          </form>
-
           {newToken?.token && (
-            <div className="secret-reveal-box" style={{ marginTop: 16 }} role="alert">
-              <div className="row" style={{ gap: 7 }}>
-                <ShieldAlert size={15} style={{ color: 'var(--status-warn)', flexShrink: 0 }} aria-hidden="true" />
-                <strong className="small warn">Copy now — this token won&apos;t be shown again</strong>
+            <div className="inline-notice inline-notice-warn" style={{ marginBottom: 14 }} role="alert">
+              <div className="inline-notice-row">
+                <ShieldAlert size={15} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+                <span>
+                  Save this config right away. For security, only a hash of your token is kept on the
+                  server.
+                </span>
               </div>
-              <pre className="code-block" style={{ fontSize: 11.5 }}>
-                {newToken.token}
+            </div>
+          )}
+
+          {setupTab === 'antigravity' && (
+            <div className="stack" style={{ gap: 14 }}>
+              <ol className="setup-steps-list">
+                <li>
+                  Copy the JSON snippet below.
+                </li>
+                <li>
+                  In Antigravity App, open <strong>Plugins → Add → Add MCP server → + Custom</strong>{' '}
+                  (or paste into <span className="mono small">~/.gemini/config/mcp_config.json</span>{' '}
+                  for IDE/CLI).
+                </li>
+              </ol>
+
+              <div className="row-between">
+                <span className="field-label">Client config JSON</span>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => copyText(jsonSnippet, 'snippet')}
+                >
+                  {copiedKey === 'snippet' ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copiedKey === 'snippet' ? 'Copied' : 'Copy JSON'}</span>
+                </button>
+              </div>
+              <pre className="code-block">{jsonSnippet}</pre>
+
+              <div className="row-between small secondary" style={{ paddingTop: 4 }}>
+                <span>Try asking: &ldquo;{examplePrompt}&rdquo;</span>
+                <button
+                  type="button"
+                  className="btn-link small"
+                  onClick={() => copyText(examplePrompt, 'prompt')}
+                >
+                  {copiedKey === 'prompt' ? 'Copied' : 'Copy prompt'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {setupTab === 'others' && (
+            <div className="stack" style={{ gap: 12 }}>
+              <p className="small secondary">
+                RewardCoach uses stateless <strong>Streamable HTTP</strong> MCP. Paste the server
+                URL and authorization header into Claude, ChatGPT, or any remote MCP client:
+              </p>
+              <div className="row-between">
+                <span className="field-label">Server URL</span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => copyText(mcpEndpoint, 'url')}
+                >
+                  {copiedKey === 'url' ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copiedKey === 'url' ? 'Copied' : 'Copy URL'}</span>
+                </button>
+              </div>
+              <pre className="code-block">{mcpEndpoint}</pre>
+              <div className="field-label">Authorization header</div>
+              <pre className="code-block">{`Authorization: Bearer ${snippetToken}`}</pre>
+            </div>
+          )}
+
+          {setupTab === 'raw' && (
+            <div className="stack" style={{ gap: 12 }}>
+              <div className="row-between">
+                <span className="field-label">MCP endpoint</span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => copyText(mcpEndpoint, 'raw-url')}
+                >
+                  {copiedKey === 'raw-url' ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copiedKey === 'raw-url' ? 'Copied' : 'Copy URL'}</span>
+                </button>
+              </div>
+              <pre className="code-block">{mcpEndpoint}</pre>
+
+              <div className="row-between">
+                <span className="field-label">One-time bearer token</span>
+                {newToken?.token && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => copyText(newToken.token, 'raw-tok')}
+                  >
+                    {copiedKey === 'raw-tok' ? <Check size={14} /> : <Copy size={14} />}
+                    <span>{copiedKey === 'raw-tok' ? 'Copied' : 'Copy token'}</span>
+                  </button>
+                )}
+              </div>
+              <pre className="code-block">
+                {newToken?.token || 'Generate a token above to reveal it once.'}
               </pre>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ alignSelf: 'flex-start' }}
-                onClick={() => copyText(newToken.token, 'token')}
-              >
-                {copiedKey === 'token' ? <Check size={14} /> : <Copy size={14} />}
-                <span>{copiedKey === 'token' ? 'Copied' : 'Copy token'}</span>
-              </button>
             </div>
           )}
         </section>
+      )}
 
+      {user && !loading && tokens.length > 0 && (
         <section className="panel">
-          <div className="panel-header panel-header-top">
+          <div className="panel-header">
             <div>
-              <h2 className="panel-title">Client config JSON</h2>
-              <p className="panel-desc">Paste into your assistant&apos;s remote MCP settings.</p>
+              <h2 className="panel-title">Active tokens</h2>
+              <p className="panel-desc">Revoke any token immediately to disconnect an assistant.</p>
             </div>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => copyText(jsonSnippet, 'snippet')}
-            >
-              {copiedKey === 'snippet' ? <Check size={14} /> : <Copy size={14} />}
-              <span>{copiedKey === 'snippet' ? 'Copied' : 'Copy JSON'}</span>
-            </button>
           </div>
-          <pre className="code-block">{jsonSnippet}</pre>
-        </section>
-      </div>
 
-      <section className="panel">
-        <div className="panel-header">
-          <div>
-            <h2 className="panel-title">Active tokens</h2>
-            <p className="panel-desc">Revoke any token immediately to disconnect an assistant.</p>
-          </div>
-        </div>
-
-        {!user ? (
-          <div className="empty-state">
-            <h3>Sign in to manage tokens</h3>
-            <p className="small">Each token only accesses your own private account.</p>
-          </div>
-        ) : loading ? (
-          <p className="small muted">Loading tokens...</p>
-        ) : tokens.length === 0 ? (
-          <div className="empty-state">
-            <h3>No active tokens</h3>
-            <p className="small">Create a token above to connect your assistant.</p>
-          </div>
-        ) : (
           <div className="table-wrap">
             <table className="data-table">
               <thead>
@@ -293,7 +387,7 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
                   return (
                     <tr key={id}>
                       <td style={{ fontWeight: 500 }}>{t.label || 'Unnamed token'}</td>
-                      <td className="mono small">{t.prefix || 'rc_...'}</td>
+                      <td className="mono small">{t.prefix || 'rcmcp_...'}</td>
                       <td>
                         <div className="row" style={{ gap: 4 }}>
                           {scopes.map((sc) => (
@@ -330,8 +424,8 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
               </tbody>
             </table>
           </div>
-        )}
-      </section>
+        </section>
+      )}
     </div>
   );
 }

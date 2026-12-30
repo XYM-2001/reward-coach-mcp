@@ -447,4 +447,142 @@ describe('HTTP server and Streamable HTTP MCP E2E', () => {
     assert.equal(offerPayload.cardName, 'Chase Sapphire Preferred');
     assert.equal(mockDb.store.offers.size, 2);
   });
+
+  it('sets Cache-Control: no-store on /api/health and /mcp', async () => {
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.headers.get('cache-control'), 'no-store');
+    assert.equal(healthRes.status, 200);
+
+    const mcpRes = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' }),
+    });
+    assert.equal(mcpRes.headers.get('cache-control'), 'no-store');
+    assert.equal(mcpRes.status, 401);
+  });
+
+  it('caches verified MCP tokens in memory and invalidates immediately on DELETE revoke', async () => {
+    const { clearMcpTokenCache } = await import('../src/server/authMiddleware.js');
+    clearMcpTokenCache();
+
+    let queryCount = 0;
+    const baseDb = createMockDb({
+      cards: {
+        c1: {
+          ownerId: OWNER_UID,
+          name: 'Citi Double Cash',
+          issuer: 'Citi',
+          annualFee: 0,
+          rewardCurrency: 'Cash Back',
+          pointValueCents: 1.0,
+          pointsBalance: 0,
+          redemptionMode: 'manual_cashback',
+          multipliers: { other: 2 },
+          monthlyCaps: {},
+          transferPartners: [],
+        },
+      },
+    });
+    const countingDb = {
+      ...baseDb,
+      collection(name) {
+        const col = baseDb.collection(name);
+        if (name !== 'mcpTokens') return col;
+        return {
+          ...col,
+          where(f, op, v) {
+            const q = col.where(f, op, v);
+            return {
+              ...q,
+              limit(n) {
+                const lq = q.limit(n);
+                return {
+                  async get() {
+                    queryCount += 1;
+                    return lq.get();
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    };
+
+    const cacheApp = createApp({
+      db: countingDb,
+      requireFirebaseUser: (req, res, next) => {
+        if (req.headers.authorization === 'Bearer test-firebase-user') {
+          req.user = { uid: OWNER_UID, email: 'test@example.com' };
+          return next();
+        }
+        return res.status(401).json({ error: 'Unauthorized' });
+      },
+    });
+
+    const srv = await new Promise((resolve) => {
+      const s = cacheApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      const createRes = await fetch(`${url}/api/mcp-tokens`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-firebase-user',
+        },
+        body: JSON.stringify({ label: 'Cache Test', scopes: ['read'] }),
+      });
+      assert.equal(createRes.status, 201);
+      const { id, token } = await createRes.json();
+
+      // First MCP call hits Firestore once; second hits in-memory TTL cache
+      const call1 = await fetch(`${url}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+      assert.equal(call1.status, 200);
+      assert.equal(queryCount, 1);
+
+      const call2 = await fetch(`${url}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+      });
+      assert.equal(call2.status, 200);
+      assert.equal(queryCount, 1, 'Expected second MCP call to hit TTL cache');
+
+      // Revoking token invalidates cache immediately
+      const delRes = await fetch(`${url}/api/mcp-tokens/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer test-firebase-user' },
+      });
+      assert.equal(delRes.status, 200);
+
+      const call3 = await fetch(`${url}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }),
+      });
+      assert.equal(call3.status, 401);
+      assert.equal(queryCount, 2, 'Expected revoked token to re-check DB and reject immediately');
+    } finally {
+      clearMcpTokenCache();
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
 });

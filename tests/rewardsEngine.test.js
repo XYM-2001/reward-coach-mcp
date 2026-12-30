@@ -617,4 +617,40 @@ describe('E2E regression checks', () => {
 
     await assert.rejects(() => decryptVault(envelope, 'wrong-passphrase-123'));
   });
+
+  it('tracks monthly caps incrementally per month and resets caps across month boundaries', () => {
+    const txs = [
+      { id: 'jan-1', cardId: 'card-bcp', merchant: 'Whole Foods', category: 'groceries', amount: 400, date: '2026-01-05' },
+      { id: 'jan-2', cardId: 'card-bcp', merchant: 'Whole Foods', category: 'groceries', amount: 200, date: '2026-01-20' },
+      { id: 'feb-1', cardId: 'card-bcp', merchant: 'Whole Foods', category: 'groceries', amount: 300, date: '2026-02-05' },
+    ];
+    const audit = auditTransactions({ cards: BASE_CARDS, transactions: txs, offers: [] });
+    const jan1 = audit.auditedTransactions.find((t) => t.id === 'jan-1');
+    const jan2 = audit.auditedTransactions.find((t) => t.id === 'jan-2');
+    const feb1 = audit.auditedTransactions.find((t) => t.id === 'feb-1');
+
+    // Amex BCP earns 6x on groceries up to $500/mo, then 1x base
+    assert.equal(jan1.actualMultiplier, 6);
+    assert.equal(jan1.earnedValueUsd, 24);
+    assert.equal(jan2.actualMultiplier, 3.5); // $100 @ 6x + $100 @ 1x = 700 pts / $200
+    assert.equal(jan2.earnedValueUsd, 7);
+    assert.equal(feb1.actualMultiplier, 6); // Cap resets in February
+    assert.equal(feb1.earnedValueUsd, 18);
+  });
+
+  it('produces identical coaching plan when reusing precomputedAudit', () => {
+    const txs = [
+      { id: 't1', cardId: 'card-dc', merchant: 'Sweetgreen', category: 'dining', amount: 30, date: '2026-12-01' },
+      { id: 't2', cardId: 'card-dc', merchant: 'Sweetgreen', category: 'dining', amount: 25, date: '2026-12-08' },
+    ];
+    const precomputed = auditTransactions({ cards: BASE_CARDS, transactions: txs, offers: [] });
+    const freshPlan = buildCoachingPlan({ cards: BASE_CARDS, transactions: txs, offers: [] });
+    const reusedPlan = buildCoachingPlan({
+      cards: BASE_CARDS,
+      transactions: txs,
+      offers: [],
+      precomputedAudit: precomputed,
+    });
+    assert.deepEqual(reusedPlan, freshPlan);
+  });
 });

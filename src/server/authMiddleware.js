@@ -43,16 +43,42 @@ export async function requireFirebaseUser(req, res, next) {
   }
 }
 
+const MCP_TOKEN_CACHE_TTL_MS = 30_000;
+const MCP_TOKEN_CACHE_MAX = 256;
+const LAST_USED_THROTTLE_MS = 5 * 60_000;
+const mcpTokenCache = new Map();
+
+export function invalidateMcpTokenCache(tokenId) {
+  if (!tokenId) return;
+  for (const [hash, entry] of mcpTokenCache.entries()) {
+    if (entry.value?.tokenId === tokenId) {
+      mcpTokenCache.delete(hash);
+    }
+  }
+}
+
+export function clearMcpTokenCache() {
+  mcpTokenCache.clear();
+}
+
 /**
  * Authenticate an incoming MCP request using a hashed opaque bearer token stored in Firestore.
+ * Uses a bounded in-memory TTL cache and throttles lastUsedAt writes to reduce Firestore ops.
  * Returns { tokenId, ownerId, scopes } or null.
  */
-export async function authenticateMcpToken(req) {
+export async function authenticateMcpToken(req, { db = adminDb } = {}) {
   const rawToken = extractBearerToken(req);
   if (!rawToken || !rawToken.startsWith('rcmcp_')) return null;
 
   const tokenHash = hashMcpToken(rawToken);
-  const snap = await adminDb
+  const now = Date.now();
+  const cached = mcpTokenCache.get(tokenHash);
+  if (cached && cached.expiresAt > now) {
+    return { ...cached.value, scopes: [...cached.value.scopes] };
+  }
+  if (cached) mcpTokenCache.delete(tokenHash);
+
+  const snap = await db
     .collection('mcpTokens')
     .where('tokenHash', '==', tokenHash)
     .limit(5)
@@ -66,15 +92,29 @@ export async function authenticateMcpToken(req) {
   const data = doc.data() || {};
   if (!data.ownerId) return null;
 
-  await doc.ref.update({ lastUsedAt: new Date().toISOString() }).catch(() => {});
+  const lastUsedMs = data.lastUsedAt ? Date.parse(data.lastUsedAt) : NaN;
+  if (!Number.isFinite(lastUsedMs) || now - lastUsedMs >= LAST_USED_THROTTLE_MS) {
+    await doc.ref.update({ lastUsedAt: new Date(now).toISOString() }).catch(() => {});
+  }
 
   const scopes = Array.isArray(data.scopes)
     ? data.scopes.filter((s) => s === 'read' || s === 'write')
     : ['read'];
 
-  return {
+  const resolved = {
     tokenId: doc.id,
     ownerId: data.ownerId,
     scopes: scopes.length > 0 ? scopes : ['read'],
   };
+
+  if (mcpTokenCache.size >= MCP_TOKEN_CACHE_MAX) {
+    const oldestKey = mcpTokenCache.keys().next().value;
+    if (oldestKey !== undefined) mcpTokenCache.delete(oldestKey);
+  }
+  mcpTokenCache.set(tokenHash, {
+    value: { ...resolved, scopes: [...resolved.scopes] },
+    expiresAt: now + MCP_TOKEN_CACHE_TTL_MS,
+  });
+
+  return resolved;
 }

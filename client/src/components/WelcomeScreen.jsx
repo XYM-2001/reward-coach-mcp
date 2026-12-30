@@ -3,7 +3,6 @@ import { getStandaloneUrl, isEmbeddedIframe } from '../lib/firebase.js';
 
 export default function WelcomeScreen({
   onSignIn,
-  onEnterPreview,
   authLoading,
   authAlert,
   onDismissAlert,
@@ -106,15 +105,10 @@ export default function WelcomeScreen({
             <div className="welcome-pillar">
               <div className="welcome-pillar-title">Ready for your AI assistant</div>
               <div className="welcome-pillar-desc">
-                Generate one private link to connect Antigravity, Claude, ChatGPT, or Gemini.
+                Connect Antigravity, Claude, ChatGPT, or Gemini in two clicks to ask which card to
+                use right from chat.
               </div>
             </div>
-          </div>
-
-          <div>
-            <button type="button" className="btn-link" onClick={onEnterPreview}>
-              Preview with sample wallet
-            </button>
           </div>
         </div>
       </main>

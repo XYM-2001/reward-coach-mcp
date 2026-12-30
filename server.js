@@ -8,6 +8,7 @@ import { adminDb } from './src/server/firebaseAdmin.js';
 import {
   authenticateMcpToken,
   generateMcpToken,
+  invalidateMcpTokenCache,
   requireFirebaseUser,
 } from './src/server/authMiddleware.js';
 import {
@@ -27,7 +28,7 @@ const distDir = path.join(__dirname, 'dist');
 
 export function createApp(deps = {}) {
   const db = deps.db || adminDb;
-  const authMcp = deps.authenticateMcpToken || authenticateMcpToken;
+  const authMcp = deps.authenticateMcpToken || ((req) => authenticateMcpToken(req, { db }));
   const requireUser = deps.requireFirebaseUser || requireFirebaseUser;
   const handleMcp = deps.handleMcpRequest || ((req, res, auth) => handleMcpRequest(req, res, auth, { db }));
 
@@ -66,6 +67,11 @@ export function createApp(deps = {}) {
 
   app.use(express.json({ limit: '2mb' }));
 
+  const noStore = (_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  };
+
   const apiLimiter = rateLimit({
     windowMs: 60 * 1000,
     max: 120,
@@ -82,31 +88,44 @@ export function createApp(deps = {}) {
     message: { error: 'Too many MCP requests. Please slow down.' },
   });
 
-  app.use('/api/', apiLimiter);
-  app.use('/mcp', mcpLimiter);
+  app.use('/api/', noStore, apiLimiter);
+  app.use('/mcp', noStore, mcpLimiter);
 
-  async function loadUserCollections(uid) {
+  async function loadUserCollections(uid, need = {}) {
+    const {
+      cards: needCards = true,
+      transactions: needTxs = true,
+      offers: needOffers = true,
+      actions: needActions = true,
+    } = need;
     const [cardsSnap, txsSnap, offersSnap, actionsSnap] = await Promise.all([
-      db.collection('cards').where('ownerId', '==', uid).get(),
-      db.collection('transactions').where('ownerId', '==', uid).get(),
-      db.collection('offers').where('ownerId', '==', uid).get(),
-      db.collection('coachingActions').where('ownerId', '==', uid).get(),
+      needCards ? db.collection('cards').where('ownerId', '==', uid).get() : Promise.resolve(null),
+      needTxs ? db.collection('transactions').where('ownerId', '==', uid).get() : Promise.resolve(null),
+      needOffers ? db.collection('offers').where('ownerId', '==', uid).get() : Promise.resolve(null),
+      needActions ? db.collection('coachingActions').where('ownerId', '==', uid).get() : Promise.resolve(null),
     ]);
 
-    const cards = cardsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    const transactions = txsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    const offers = offersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    const completedKeys = actionsSnap.docs
-      .map((d) => d.data())
-      .filter((a) => a.status === 'done' || a.status === 'completed' || a.status === 'dismissed' || a.status === 'snoozed')
-      .map((a) => a.ruleKey)
-      .filter(Boolean);
+    const cards = cardsSnap ? cardsSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
+    const transactions = txsSnap ? txsSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
+    const offers = offersSnap ? offersSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
+    const completedKeys = actionsSnap
+      ? actionsSnap.docs
+        .map((d) => d.data())
+        .filter((a) => a.status === 'done' || a.status === 'completed' || a.status === 'dismissed' || a.status === 'snoozed')
+        .map((a) => a.ruleKey)
+        .filter(Boolean)
+      : [];
 
     return { cards, transactions, offers, completedKeys };
   }
 
   async function importNormalizedTransactions({ uid, incoming, cardMapping = {} }) {
-    const { cards, transactions: existingTxs, offers } = await loadUserCollections(uid);
+    const { cards, transactions: existingTxs, offers } = await loadUserCollections(uid, {
+      cards: true,
+      transactions: true,
+      offers: true,
+      actions: false,
+    });
     const existingExternalIds = new Set(existingTxs.map((t) => t.externalId).filter(Boolean));
     const cardById = new Map(cards.map((c) => [c.id, c]));
 
@@ -134,15 +153,16 @@ export function createApp(deps = {}) {
       if (tx.externalId) existingExternalIds.add(tx.externalId);
     }
 
+    const summaryAudit = auditTransactions({
+      cards,
+      transactions: deduped.length > 0 ? [...existingTxs, ...deduped] : existingTxs,
+      offers,
+    });
+
     let auditedNew = [];
     if (deduped.length > 0) {
-      const auditResult = auditTransactions({
-        cards,
-        transactions: [...existingTxs, ...deduped],
-        offers,
-      });
       const newExtIds = new Set(deduped.map((t) => t.externalId).filter(Boolean));
-      auditedNew = auditResult.auditedTransactions.filter(
+      auditedNew = summaryAudit.auditedTransactions.filter(
         (t) => Boolean(t.externalId) && newExtIds.has(t.externalId),
       );
 
@@ -175,13 +195,6 @@ export function createApp(deps = {}) {
         await batch.commit();
       }
     }
-
-    const totalAfter = await loadUserCollections(uid);
-    const summaryAudit = auditTransactions({
-      cards: totalAfter.cards,
-      transactions: totalAfter.transactions,
-      offers: totalAfter.offers,
-    });
 
     return {
       syncedCount: auditedNew.length,
@@ -291,6 +304,7 @@ export function createApp(deps = {}) {
       }
 
       await ref.update({ revoked: true });
+      invalidateMcpTokenCache(tokenId);
       return res.json({ ok: true, id: tokenId, revoked: true });
     } catch (err) {
       console.error('[DELETE /api/mcp-tokens]', err?.code || err?.name || 'error');
@@ -430,13 +444,23 @@ export function createApp(deps = {}) {
   app.get('/mcp', methodNotAllowedMcp);
   app.delete('/mcp', methodNotAllowedMcp);
 
-  // Static frontend serving + SPA fallback (compatible with Express 4 and 5)
-  app.use(express.static(distDir));
+  // Static frontend serving with immutable caching on hashed assets + no-cache SPA fallback
+  app.use('/assets', express.static(path.join(distDir, 'assets'), {
+    maxAge: '1y',
+    immutable: true,
+    etag: true,
+  }));
+  app.use(express.static(distDir, {
+    maxAge: 0,
+    etag: true,
+    index: false,
+  }));
   app.use((req, res, next) => {
     if (req.method !== 'GET') return next();
     if (req.path.startsWith('/api/') || req.path === '/mcp') {
       return res.status(404).json({ error: 'Not found.' });
     }
+    res.set('Cache-Control', 'no-cache');
     return res.sendFile(path.join(distDir, 'index.html'), (err) => {
       if (err) return res.status(404).json({ error: 'Frontend bundle not built yet.' });
     });
@@ -450,7 +474,15 @@ if (isDirectRun) {
   const app = createApp();
   const port = Number(process.env.PORT) || 8080;
   const host = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
-  app.listen(port, host, () => {
+  const server = app.listen(port, host, () => {
     console.log(`RewardCoach server listening at http://localhost:${port}`);
   });
+
+  const shutdown = (signal) => {
+    console.log(`Received ${signal}, shutting down gracefully...`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }

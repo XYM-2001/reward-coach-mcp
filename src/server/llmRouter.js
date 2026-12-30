@@ -134,9 +134,16 @@ export async function validateCustomLlmEndpoint(rawUrl) {
 }
 
 function buildGroundingContext({ question, cards, transactions, offers, completedKeys }) {
-  const quick = answerQuickQuestion({ question, cards, transactions, offers });
   const audit = auditTransactions({ cards, transactions, offers });
-  const plan = buildCoachingPlan({ cards, transactions, offers, completedKeys });
+  const plan = buildCoachingPlan({ cards, transactions, offers, completedKeys, precomputedAudit: audit });
+  const quick = answerQuickQuestion({
+    question,
+    cards,
+    transactions,
+    offers,
+    precomputedAudit: audit,
+    precomputedPlan: plan,
+  });
 
   // Strip account numbers / last4 / internal notes for minimal privacy-preserving LLM grounding
   const safeWallet = (cards || []).map((c) => ({

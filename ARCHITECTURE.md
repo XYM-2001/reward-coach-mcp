@@ -1,32 +1,32 @@
 # RewardCoach Architecture
 
-This document describes the runtime topology, data flows, Firestore data model, deterministic rewards engine, and LLM routing architecture of RewardCoach. All project identifiers and URLs use placeholders (`<YOUR_PROJECT_ID>`, `<YOUR_SERVICE_URL>`).
+This document describes the runtime topology, data flows, Firestore data model, incremental `O(N log N)` rewards engine, MCP caching/revocation design, HTTP caching strategy, and LLM routing architecture of RewardCoach. All project identifiers and URLs use placeholders (`<YOUR_PROJECT_ID>`, `<YOUR_SERVICE_URL>`, `<YOUR_REGION>`, `<YOUR_MCP_TOKEN>`).
 
 ## System Architecture
 
-RewardCoach uses a single Node.js 22 deployment hosting a React/Vite static bundle (`dist/`), an authenticated REST API (`/api/*`), and a stateless Streamable HTTP MCP endpoint (`/mcp`). The core rewards calculation engine (`src/shared/rewardsEngine.js`) is pure JavaScript shared verbatim between the browser client and the backend server so recommendations, audits, and coaching rules stay identical across the web UI and AI agents.
+RewardCoach runs as a single Node.js 22 service (`server.js`) hosting a code-split React 19 / Vite 8 static SPA (`dist/`), an authenticated REST API (`/api/*`), and a stateless Streamable HTTP MCP server (`/mcp`). The core calculation engine (`src/shared/rewardsEngine.js`) is pure zero-dependency JavaScript shared verbatim between browser and server so recommendations, audits, and coaching plans remain mathematically identical across UI and AI agents.
 
 ```mermaid
 flowchart TD
-    Browser["Web Browser (React + Vite SPA)"]
-    Vault["Web Crypto Vault (PBKDF2 + AES-256-GCM)"]
+    Browser["Web Browser (React 19 + Vite 8 Lazy-Split SPA)"]
+    Vault["Web Crypto Vault (PBKDF2 310k + AES-256-GCM)"]
     EngineClient["Shared Rewards Engine (src/shared/rewardsEngine.js)"]
-    Agent["AI Agent (Antigravity, Claude, ChatGPT, Gemini)"]
+    Agent["AI Assistant (Antigravity, Claude, ChatGPT, Gemini)"]
 
-    subgraph Hosting["Node.js 22 Server (server.js)"]
-        Static["Static SPA Handler (dist/)"]
-        API["REST API (/api/*)"]
-        MCP["Stateless MCP Server (/mcp)"]
-        AuthMW["Auth Middleware (Firebase ID / SHA-256 MCP Token)"]
+    subgraph Hosting["Node.js 22 Server (server.js + SIGTERM shutdown)"]
+        Static["Static Assets (immutable 1y /assets, no-cache index.html)"]
+        API["REST API (/api/*, Cache-Control: no-store)"]
+        MCP["Stateless MCP Server (/mcp, Cache-Control: no-store)"]
+        AuthMW["Auth Middleware (Firebase ID / 30s TTL MCP Token Cache)"]
         Bank["Bank Adapters (SimpleFIN, Plaid)"]
-        Router["LLM Router (llmRouter.js)"]
-        EngineServer["Shared Rewards Engine (src/shared/rewardsEngine.js)"]
+        Router["LLM Router (Single-Pass Grounding)"]
+        EngineServer["Shared Rewards Engine (O(N log N) incremental audit)"]
     end
 
     subgraph CloudData["Firebase Platform (<YOUR_PROJECT_ID>)"]
-        FBAuth["Firebase Auth (Google Sign-In)"]
+        FBAuth["Firebase Auth (Google Sign-In Popup)"]
         FS["Cloud Firestore (reward-coach-db)"]
-        Rules["firestore.rules (Owner Isolation & Validation)"]
+        Rules["firestore.rules (Owner Isolation & Schema Bounds)"]
     end
 
     subgraph External["External HTTPS Providers"]
@@ -38,10 +38,10 @@ flowchart TD
     Browser --> Vault
     Browser --> EngineClient
     Browser -- "Sign-In Popup" --> FBAuth
-    Browser -- "Owner-Scoped SDK Queries" --> Rules
+    Browser -- "Owner-Scoped SDK Queries & Atomic Batches" --> Rules
     Rules --> FS
     Browser -- "Bearer Firebase ID Token" --> API
-    Browser -- "Load Assets" --> Static
+    Browser -- "Cached Chunks" --> Static
     Agent -- "Streamable HTTP + Bearer MCP Token" --> MCP
 
     API --> AuthMW
@@ -61,9 +61,24 @@ flowchart TD
     Router --> EngineServer
 ```
 
+## Signed-Out Welcome Gate & 5-Tab Client Architecture
+
+Unauthenticated visitors render only `WelcomeScreen.jsx` — no demo forms, no sample data, and zero Firestore reads or listeners. After Google Sign-In (`onAuthStateChanged`), the client mounts owner-scoped real-time listeners (`where('ownerId', '==', uid)`):
+
+1. **Home (`QuickAskCoach.jsx`, eagerly loaded)**:
+   - Empty wallet (`cards.length === 0`): renders inline multi-select `CardPickerGrid.jsx` to pick multiple cards and atomically seed cards + built-in recurring credits in chunked `writeBatch` commits (exact 17-field `isValidCard` + `isValidOffer` payloads).
+   - Populated wallet: shows live merchant/amount picker (`useDeferredValue` for non-blocking typing), **Your best card by category** cheat sheet when blank, 1-click `Log swipe`, top-3 **Worth fixing** list, and **Ask coach** chat (shows model dropdown only when a BYOK key is unlocked).
+2. **Cards (`WalletView.jsx`, `React.lazy`)**: Multi-select `Quick Pick` modal, issuer filters, custom card tab, collapsed `Advanced terms & multipliers`, and redemption selectors shown strictly for transferable-currency cards.
+3. **Spending (`BehaviorAuditView.jsx`, `React.lazy`)**: Focused empty state with 1-click CSV trigger (`autoOpenCsv`), filename-based automatic card matching, RFC-4180 client parsing, KPI strip, category bars, **Top places to switch**, and responsive ledger.
+4. **Perks (`OffersCreditsView.jsx`, `React.lazy`)**: Recurring credits & merchant offers with expiry countdowns and 1-click completion/reset.
+5. **Connect (`ConnectView.jsx`, `React.lazy`)**:
+   - **AI Assistants (`McpAgentView.jsx`)**: 2-click **Connect Antigravity** wizard, custom label/scope disclosure, tabbed client setup instructions (`Antigravity`, `Claude / ChatGPT`, `URL & Token`), and active token revocation table.
+   - **Bank Sync (`VaultSyncView.jsx`)**: CSV-first instant import card, optional SimpleFIN Bridge sync, passphrase/session-only vault bar, and collapsed Plaid developer keys.
+   - **AI Models (`VaultSyncView.jsx`)**: Tabbed provider selector (`Gemini`, `OpenAI`, `Anthropic`, `Custom API`) revealing only the selected provider's fields.
+
 ## Zero-Knowledge Vault & Bank Sync Flow
 
-Bank credentials (`SimpleFIN` access URLs, `Plaid` credentials/tokens) and BYOK LLM API keys are encrypted on the user's device before reaching Firestore. The server never persists bank secrets or the vault passphrase; during an explicit sync call, decrypted credentials travel only in that single HTTPS request, transactions are deduplicated by `externalId`, scored via `auditTransactions`, and written to Firestore.
+Bank tokens (`SimpleFIN` access URLs, `Plaid` credentials/tokens) and BYOK LLM API keys are encrypted client-side before saving to `vaults/{userId}`. Server sync routes execute a single Firestore read batch (`cards`, `transactions`, `offers` — skipping `coachingActions`) and a single `auditTransactions` pass:
 
 ```mermaid
 sequenceDiagram
@@ -74,132 +89,109 @@ sequenceDiagram
     participant B as Bank Provider (SimpleFIN / Plaid)
     participant T as Firestore (transactions)
 
-    U->>V: Enter passphrase + bank credentials
-    V->>V: Generate 16B salt, PBKDF2-SHA256 (310k iter) -> AES-256-GCM key
-    V->>V: Generate 12B IV, encrypt JSON payload -> ciphertext
+    U->>V: Enter passphrase + bank credentials (or choose Session-only mode)
+    V->>V: PBKDF2-SHA256 (310k iter, 16B salt) -> AES-256-GCM (12B IV)
     V->>F: Save { ownerId, version: 1, salt, iv, ciphertext, configuredProviders, updatedAt }
-    Note over U,F: Passphrase remains only in React memory
-
-    U->>F: Fetch encrypted vault doc on unlock
-    F-->>U: { salt, iv, ciphertext }
-    U->>V: Decrypt locally with in-memory passphrase
-    V-->>U: Decrypted SimpleFIN accessUrl / Plaid tokens
+    Note over U,F: Passphrase stays in React memory only
 
     U->>S: POST /api/bank/*/sync (Bearer ID Token + decrypted creds for this request)
-    S->>S: Verify Firebase ID Token via adminAuth.verifyIdToken()
-    S->>S: Validate HTTPS host / env allowlist (SSRF guard)
-    S->>B: Fetch credit card accounts & transactions
-    B-->>S: Normalized transaction list
-    S->>T: Query existing externalId values for ownerId
-    S->>S: Deduplicate & score via auditTransactions(cards, txs, offers)
-    S->>T: Batch-write new scored transactions (Admin SDK)
-    S-->>U: { syncedCount, skippedCount, accounts, summary } (no secrets stored or logged)
+    S->>S: Verify Firebase ID Token (adminAuth.verifyIdToken)
+    S->>S: SSRF guard (HTTPS + allowlist)
+    S->>B: Fetch credit card transactions
+    B-->>S: Normalized purchases (bill payments stripped)
+    S->>T: Read cards, transactions, offers in parallel (3 queries; skips coachingActions)
+    S->>S: Deduplicate by externalId + single-pass auditTransactions()
+    S->>T: Batch-write only new scored transactions (chunkSize 400)
+    S-->>U: { syncedCount, skippedCount, accounts, summary } (no secrets stored/logged)
 ```
 
-## AI Agent MCP Tool Invocation Flow
+## Stateless MCP Server & Token TTL Cache Flow
 
-Each call to `POST /mcp` is stateless (`sessionIdGenerator: undefined`): the server authenticates the bearer token via SHA-256 lookup, creates a fresh `McpServer` and `StreamableHTTPServerTransport` scoped exclusively to `{ ownerId, scopes }`, executes the requested tool against Firestore and `rewardsEngine.js`, and discards the session.
+Every `POST /mcp` call instantiates a fresh stateless `McpServer` + `StreamableHTTPServerTransport` scoped to `{ ownerId, scopes }`. Token authentication uses a bounded in-memory TTL cache (30 seconds, max 256 entries) paired with synchronous cache invalidation on `DELETE /api/mcp-tokens/:id` and 5-minute write throttling on `lastUsedAt`:
 
 ```mermaid
 sequenceDiagram
-    participant A as AI Agent (Antigravity / Claude / ChatGPT / Gemini)
-    participant E as Express /mcp (Rate-Limited)
-    participant M as authMiddleware.js
+    participant A as AI Assistant (Antigravity / Claude / ChatGPT)
+    participant E as Express /mcp (no-store + Rate Limit)
+    participant M as authMiddleware.js (30s TTL Cache)
     participant DB as Firestore (Admin SDK)
     participant R as rewardsEngine.js
 
-    A->>E: POST /mcp (Authorization: Bearer <YOUR_MCP_TOKEN>, JSON-RPC tool call)
-    E->>M: authenticateMcpToken(req)
-    M->>M: Compute SHA-256 digest of presented bearer token
-    M->>DB: Query mcpTokens where tokenHash == digest AND revoked == false (limit 1)
-    DB-->>M: { tokenId, ownerId, scopes }
-    M->>DB: Update lastUsedAt timestamp
-    E->>E: Create stateless McpServer + StreamableHTTPServerTransport bound to { ownerId, scopes }
-
-    alt Read Tool (e.g. recommend_card, get_coaching_plan, audit_missed_rewards)
-        E->>DB: Query cards, transactions, offers, coachingActions filtered by ownerId
-        DB-->>E: Owner-scoped records
-        E->>R: Compute deterministic ranking / audit / coaching plan
-        R-->>E: Structured JSON result
-    else Write Tool (log_purchase, add_or_update_offer)
-        E->>E: Check scopes.includes('write') (reject cleanly if read-only)
-        E->>R: Score transaction or validate offer payload
-        E->>DB: Write document tagged with ownerId
-        DB-->>E: Created / updated record ID
+    A->>E: POST /mcp (Authorization: Bearer <YOUR_MCP_TOKEN>)
+    E->>M: authenticateMcpToken(req, { db })
+    M->>M: SHA-256 digest lookup in bounded Map (<=256 entries, 30s TTL)
+    alt Cache Miss
+        M->>DB: Query mcpTokens where tokenHash == digest (limit 5)
+        DB-->>M: Active non-revoked token doc
+        M->>DB: Throttled update lastUsedAt (only if >=5m stale)
+        M->>M: Cache { tokenId, ownerId, scopes } for 30s
     end
-
-    E-->>A: JSON-RPC MCP tool response
+    E->>E: Build stateless McpServer bound to { ownerId, scopes }
+    E->>DB: Selective loadOwnerData(need) — queries only required collections
+    DB-->>E: Owner-scoped records
+    E->>R: Run deterministic scoring / audit / coaching
+    R-->>E: Structured JSON result
+    E-->>A: JSON-RPC MCP tool response (Cache-Control: no-store)
 ```
+
+Note: When a user calls `DELETE /api/mcp-tokens/:id`, `server.js` immediately updates `{ revoked: true }` in Firestore and invokes `invalidateMcpTokenCache(tokenId)`, forcing subsequent `POST /mcp` requests with that token to fail with `401` immediately rather than waiting for TTL expiry.
 
 ## Data Model (Cloud Firestore: `reward-coach-db`)
 
-Six top-level collections isolate all user data by `ownerId` (or document ID `{userId}` for vaults) and lock server-only token metadata behind Admin SDK access:
+Six top-level collections isolate all user data by `ownerId` (or `{userId}` document ID for vaults):
 
 | Collection | Access | Key Fields | Notes |
 | --- | --- | --- | --- |
-| `cards/{cardId}` | Owner only (`get, list, create, update, delete`) | `ownerId`*, `name`, `issuer`, `network`, `last4`, `annualFee`, `rewardCurrency`, `pointValueCents`, `pointsBalance`, `redemptionMode`, `multipliers`, `monthlyCaps`, `welcomeBonus`, `transferPartners`, `notes`, `createdAt`*, `updatedAt` | `last4` is capped at 4 chars (no full card numbers). |
+| `cards/{cardId}` | Owner only (`get, list, create, update, delete`) | `ownerId`*, `name`, `issuer`, `network`, `last4`, `annualFee`, `rewardCurrency`, `pointValueCents`, `pointsBalance`, `redemptionMode`, `multipliers`, `monthlyCaps`, `welcomeBonus`, `transferPartners`, `notes`, `createdAt`*, `updatedAt` | Exact 17-field allowlist; `last4` capped at 4 chars (no full PANs). |
 | `transactions/{txId}` | Owner only (`get, list, create, update, delete`) | `ownerId`*, `cardId`, `cardName`, `merchant`, `category`, `amount`, `date`, `source`, `externalId`, `earnedValueUsd`, `optimalCardId`, `optimalCardName`, `optimalValueUsd`, `missedValueUsd`, `createdAt`* | `source` in `manual`, `csv`, `simplefin`, `plaid`. |
 | `offers/{offerId}` | Owner only (`get, list, create, update, delete`) | `ownerId`*, `cardId`, `cardName`, `kind`, `title`, `merchant`, `category`, `rewardType`, `rewardAmount`, `minSpend`, `maxReward`, `usedAmount`, `cadence`, `expiresAt`, `status`, `createdAt`*, `updatedAt` | Covers both `merchant_offer` and `recurring_credit`. |
-| `coachingActions/{actionId}` | Owner only (`get, list, create, update, delete`) | `ownerId`*, `ruleKey`, `status`, `note`, `createdAt`*, `updatedAt` | Persists `completed`, `dismissed`, or `snoozed` state. |
-| `vaults/{userId}` | Owner only (`get, create, update, delete`; `list` denied) | `ownerId`*, `version` (`1`), `salt`, `iv`, `ciphertext` (<=32,768 chars), `configuredProviders`, `updatedAt` | Client-side AES-256-GCM encrypted secret blob. |
-| `mcpTokens/{tokenId}` | Server Admin SDK only (all client reads/writes denied) | `ownerId`, `label`, `prefix`, `tokenHash`, `scopes`, `createdAt`, `lastUsedAt`, `revoked` | Plaintext token shown once at creation; only SHA-256 hash persisted. |
+| `coachingActions/{actionId}` | Owner only (`get, list, create, update, delete`) | `ownerId`*, `ruleKey`, `status`, `note`, `createdAt`*, `updatedAt` | Persists `completed`, `dismissed`, or `snoozed` states. |
+| `vaults/{userId}` | Owner only (`get, create, update, delete`; `list` denied) | `ownerId`*, `version` (`1`), `salt`, `iv`, `ciphertext` (<=32,768 chars), `configuredProviders`, `updatedAt` | Client-side AES-256-GCM encrypted secret envelope. |
+| `mcpTokens/{tokenId}` | Admin SDK only (all client reads/writes denied) | `ownerId`, `label`, `prefix`, `tokenHash`, `scopes`, `createdAt`, `lastUsedAt`, `revoked` | Plaintext returned once; only SHA-256 hash stored. |
 
 \* Marked immutable on client `update` operations via `areImmutableFieldsUnchanged`.
 
-## Deterministic Rewards Engine & Coaching Pipeline
+## Deterministic Rewards Engine (`src/shared/rewardsEngine.js`)
 
-`src/shared/rewardsEngine.js` contains zero network or storage dependencies so it executes identically in browsers, Express API routes, MCP tool handlers, and `node:test` suites:
-
-1. **Catalog & Classification**:
-   - `CATEGORIES` defines 12 canonical spend categories (`dining`, `groceries`, `travel`, `flights`, `hotels`, `gas`, `transit`, `streaming`, `online_shopping`, `drugstores`, `rent`, `other`).
-   - `CARD_CATALOG` ships 25+ major US credit cards with default multipliers, monthly caps, point valuations, transfer partners, and built-in recurring credits.
-   - `inferCategory(merchant)` maps 80+ common US merchants and keywords to canonical category IDs.
-2. **Recommendation Scoring (`recommendCard`)**:
-   - Calculates current-month cap usage from `transactions` before applying each card's effective multiplier.
-   - Converts earned points to USD via `pointValueCents`.
-   - Applies eligible active `merchant_offer` items (flat credits meeting `minSpend`, percent-back capped by `maxReward`, or bonus points) and unused `recurring_credit` matches.
-   - Optionally boosts cards with an active welcome bonus and remaining spend requirement.
-   - Returns sorted rankings with `best`, effective percentage, matched offers, reasons, and warnings.
-3. **Retrospective Audit (`auditTransactions`)**:
-   - Compares each logged transaction's actual card against the optimal card in the wallet.
-   - Aggregates `totalSpentUsd`, `totalEarnedUsd`, `totalOptimalUsd`, `totalMissedUsd`, `annualizedMissedUsd`, `topMerchants`, `topCategories`, and `habitLeaks`.
-4. **Coaching Pipeline (`buildCoachingPlan`)**:
-   - Filters out keys marked completed/dismissed in `coachingActions`.
-   - Surfaces prioritized actionable findings across:
-     - **Auto-statement-credit / low-CPP detection**: Flags transferable-currency cards redeemed at `<= 1.0` cents per point (`auto_statement_credit` or `manual_cashback`), calculates missed value on current balance plus annualized earn, lists transfer partners, and gives portal deactivation steps.
-     - **Habit leaks** drawn from recurring suboptimal transactions.
-     - **Expiring credits & merchant offers**.
-     - **Welcome bonus pacing** alerts.
-     - **Monthly cap utilization** at or above 80%.
-     - **Annual fee ROI audits**.
-5. **CSV Parsing (`parseBankCsv`)**:
-   - RFC-4180 quote-aware parser normalizing Chase, Amex, Capital One, Citi, Discover, Apple Card, and generic `Date,Description,Category,Amount` exports while skipping credit card bill payments and generating deterministic `externalId` values for deduplication.
+1. **Catalog & Classification**: 12 canonical categories, 25+ major US cards (`CARD_CATALOG`), 80+ merchant/keyword mapping rules (`inferCategory`), and natural-language Q&A category detection (`inferCategoryFromQuestion`).
+2. **Recommendation Scoring (`recommendCard`)**: Computes category multipliers, monthly cap blending/overflow using either `computeMonthlySpendMap` or an injected `_spendMap`, CPP conversion, matching `merchant_offer` / `recurring_credit` budgets, and optional welcome-bonus pacing boosts.
+3. **Incremental Audit (`auditTransactions`)**: Sorts chronologically (`O(N log N)`) and maintains a `spendByMonth` map (`YYYY-MM` → `Map<cardId::cat, number>`) plus an `offerBudgetMap` so monthly caps reset accurately across month boundaries and one-time offers are never double-counted — replacing the original `O(N²)` prior-transaction scan.
+4. **Coaching Pipeline (`buildCoachingPlan`)**: Accepts optional `precomputedAudit` so callers (`App.jsx`, `llmRouter.js`) avoid redundant audits. Surfaces redemption-mode leaks, habit leaks, expiring credits/offers, welcome-bonus pacing, `>=80%` monthly cap utilization, and annual-fee ROI gaps.
+5. **Q&A Router (`answerQuickQuestion`)**: Accepts optional `precomputedAudit` and `precomputedPlan` to answer card picks, redemption audits, expiring perks, and spend summaries with zero LLM tokens.
+6. **Bank CSV Parser (`parseBankCsv`)**: RFC-4180 quote-aware parser handling Chase, Amex, Capital One, Citi, Discover, Apple Card, and generic CSVs while stripping bill payments and generating deterministic `externalId` hashes.
 
 ## LLM Routing Design (`src/server/llmRouter.js`)
 
-RewardCoach separates deterministic math from natural-language phrasing. Every coaching call first builds compact structured grounding from `recommendCard`, `auditTransactions`, and `buildCoachingPlan`, then routes to the user's selected mode:
+Every coaching chat call builds grounding in a single audit pass (`audit` → `buildCoachingPlan({ precomputedAudit })` → `answerQuickQuestion({ precomputedAudit, precomputedPlan })`), strips card `last4` and notes, and routes to:
 
-| Mode / Provider | Execution Path | Token / API Cost | Privacy Posture |
+| Mode / Provider | Execution Path | Token Cost | Privacy Posture |
 | --- | --- | --- | --- |
-| **Antigravity / External MCP Agent** | Agent calls `/mcp` tools directly over Streamable HTTP | Uses the user's existing agent subscription / quota (no extra BYOK key) | Scoped bearer token; owner-only data; no raw bank or LLM secrets exposed. |
-| **Built-in Instant Coach (`builtin`)** | Deterministic `answerQuickQuestion` parser (runs locally in preview mode or server-side) | Zero LLM tokens | No external API call; works offline from LLMs. |
-| **BYOK Gemini (`gemini`)** | `@google/genai` `interactions.create` (default `gemini-helium`; also supports `gemini-4-neon`, `gemini-3.5-flash-lite`) | User's own Gemini API key | Passes `store: false` explicitly so financial prompts are not retained. |
-| **BYOK OpenAI (`openai`)** | HTTPS call to `https://api.openai.com/v1/chat/completions` (default `gpt-4o-mini`) | User's own OpenAI API key | Key supplied per request from unlocked browser vault; never persisted server-side. |
-| **BYOK Anthropic (`anthropic`)** | HTTPS call to `https://api.anthropic.com/v1/messages` (default `claude-sonnet-4-5`) | User's own Anthropic API key | Key supplied per request from unlocked browser vault; never persisted server-side. |
-| **BYOK Custom (`custom`)** | User-supplied OpenAI-compatible `/chat/completions` endpoint | User's own endpoint | Requires `https://` plus DNS resolution check blocking loopback, RFC1918, link-local/metadata, ULA, and unspecified IPs. |
+| **External MCP Agent** | Agent calls `/mcp` tools over Streamable HTTP | Uses existing agent allowance | Scoped SHA-256 token; zero bank/LLM secrets exposed. |
+| **Built-in Coach (`builtin`)** | Deterministic `answerQuickQuestion` | Zero LLM tokens | Runs locally in browser (or server fallback) with no external calls. |
+| **BYOK Gemini (`gemini`)** | `@google/genai` `interactions.create` (`gemini-helium` default) | User's Gemini key | Passes `store: false` explicitly. |
+| **BYOK OpenAI (`openai`)** | `https://api.openai.com/v1/chat/completions` (`gpt-4o-mini` default) | User's OpenAI key | Key sent transiently per request from browser vault. |
+| **BYOK Anthropic (`anthropic`)** | `https://api.anthropic.com/v1/messages` (`claude-sonnet-4-5` default) | User's Anthropic key | Key sent transiently per request from browser vault. |
+| **BYOK Custom (`custom`)** | OpenAI-compatible `/chat/completions` | User's endpoint | Requires `https://` + DNS IP validation blocking private/loopback/metadata ranges. |
+
+## HTTP Caching, Code Splitting & Lifecycle (`server.js` + `vite.config.js`)
+
+- **`/api/*` and `/mcp`**: `Cache-Control: no-store` prevents proxy or browser caching of user financial data or MCP responses.
+- **`/assets/*`**: Served with `maxAge: '1y', immutable: true, etag: true` matching Vite 8 content-hashed chunks (`react-vendor`, `firebase-vendor`, `icons-vendor`, app entry, and 4 lazy view chunks).
+- **`index.html`**: Served with `Cache-Control: no-cache` so deployments propagate immediately while vendor chunks stay cached.
+- **Graceful shutdown**: `SIGTERM` and `SIGINT` handlers call `server.close()` with a 10-second unref'd exit timeout for clean Cloud Run scale-to-zero and rollouts.
 
 ## REST API Surface (`server.js`)
 
 | Route | Auth | Purpose |
 | --- | --- | --- |
-| `GET /api/health` | Public | Lightweight liveness check. |
-| `GET /api/mcp-tokens` | Firebase ID Token | List caller's MCP token metadata (prefix, scopes, `lastUsedAt`, revoked state; never hashes or plaintext). |
-| `POST /api/mcp-tokens` | Firebase ID Token | Mint a new scoped MCP token; returns plaintext once and writes SHA-256 hash to `mcpTokens`. |
-| `DELETE /api/mcp-tokens/:id` | Firebase ID Token | Revoke an MCP token owned by the caller. |
-| `POST /api/bank/simplefin/claim` | Firebase ID Token | Claim a SimpleFIN setup token over SSRF-validated `https://*.simplefin.org`. |
-| `POST /api/bank/simplefin/sync` | Firebase ID Token | Sync and deduplicate SimpleFIN transactions into Firestore. |
-| `POST /api/bank/plaid/link-token` | Firebase ID Token | Create a Plaid Link token (`sandbox` or `production`). |
-| `POST /api/bank/plaid/exchange` | Firebase ID Token | Exchange a Plaid public token for an access token (returned to browser for vault encryption, not stored on server). |
-| `POST /api/bank/plaid/sync` | Firebase ID Token | Sync and deduplicate Plaid transactions into Firestore. |
-| `POST /api/coach/chat` | Firebase ID Token | Answer coaching questions via `builtin` or BYOK LLM providers. |
-| `POST /mcp` | MCP Bearer Token | Stateless Streamable HTTP MCP endpoint (`GET`/`DELETE` return `405` in stateless mode). |
+| `GET /api/health` | Public | Liveness check (`{ ok, status, service, mcpEndpoint, timestamp }`). |
+| `GET /api/mcp-tokens` | Firebase ID Token | List caller's token metadata (never hashes or plaintext). |
+| `POST /api/mcp-tokens` | Firebase ID Token | Mint scoped bearer token (plaintext returned once; SHA-256 stored). |
+| `DELETE /api/mcp-tokens/:id` | Firebase ID Token | Mark token revoked and synchronously invalidate the TTL auth cache. |
+| `POST /api/bank/simplefin/claim` | Firebase ID Token | Claim SimpleFIN setup token over SSRF-validated `https://*.simplefin.org`. |
+| `POST /api/bank/simplefin/sync` | Firebase ID Token | Sync, deduplicate, and single-pass audit SimpleFIN transactions. |
+| `POST /api/bank/plaid/link-token` | Firebase ID Token | Mint Plaid Link token (`sandbox` or `production`). |
+| `POST /api/bank/plaid/exchange` | Firebase ID Token | Exchange Plaid public token (access token returned to browser vault only). |
+| `POST /api/bank/plaid/sync` | Firebase ID Token | Sync, deduplicate, and single-pass audit Plaid transactions. |
+| `POST /api/coach/chat` | Firebase ID Token | Run single-pass grounded coaching chat via `builtin` or BYOK LLM providers. |
+| `POST /mcp` | MCP Bearer Token | Stateless Streamable HTTP MCP endpoint (`OPTIONS` CORS; `GET`/`DELETE` return `405`). |

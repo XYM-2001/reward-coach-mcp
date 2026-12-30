@@ -25,8 +25,8 @@ class ErrorBoundary extends Component {
       return (
         <main className="main-content" style={{ maxWidth: 620, paddingTop: 64 }}>
           <div className="panel stack">
-            <div className="page-eyebrow">Recovery Notice</div>
-            <h1 className="panel-title" style={{ fontSize: 30 }}>
+            <div className="small muted">Recovery notice</div>
+            <h1 className="panel-title" style={{ fontSize: 28 }}>
               Something interrupted your workspace
             </h1>
             <p className="secondary small">

@@ -10,22 +10,31 @@ import {
   recommendCard,
 } from '../shared/rewardsEngine.js';
 
-async function loadOwnerData(ownerId, db = adminDb) {
+async function loadOwnerData(ownerId, db = adminDb, need = {}) {
+  const {
+    cards: needCards = true,
+    transactions: needTxs = true,
+    offers: needOffers = true,
+    actions: needActions = true,
+  } = need;
+
   const [cardsSnap, txsSnap, offersSnap, actionsSnap] = await Promise.all([
-    db.collection('cards').where('ownerId', '==', ownerId).get(),
-    db.collection('transactions').where('ownerId', '==', ownerId).get(),
-    db.collection('offers').where('ownerId', '==', ownerId).get(),
-    db.collection('coachingActions').where('ownerId', '==', ownerId).get(),
+    needCards ? db.collection('cards').where('ownerId', '==', ownerId).get() : Promise.resolve(null),
+    needTxs ? db.collection('transactions').where('ownerId', '==', ownerId).get() : Promise.resolve(null),
+    needOffers ? db.collection('offers').where('ownerId', '==', ownerId).get() : Promise.resolve(null),
+    needActions ? db.collection('coachingActions').where('ownerId', '==', ownerId).get() : Promise.resolve(null),
   ]);
 
-  const cards = cardsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  const transactions = txsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  const offers = offersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  const completedKeys = actionsSnap.docs
-    .map((d) => d.data())
-    .filter((a) => a.status === 'done' || a.status === 'completed' || a.status === 'dismissed' || a.status === 'snoozed')
-    .map((a) => a.ruleKey)
-    .filter(Boolean);
+  const cards = cardsSnap ? cardsSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
+  const transactions = txsSnap ? txsSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
+  const offers = offersSnap ? offersSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
+  const completedKeys = actionsSnap
+    ? actionsSnap.docs
+      .map((d) => d.data())
+      .filter((a) => a.status === 'done' || a.status === 'completed' || a.status === 'dismissed' || a.status === 'snoozed')
+      .map((a) => a.ruleKey)
+      .filter(Boolean)
+    : [];
 
   return { cards, transactions, offers, completedKeys };
 }
@@ -78,7 +87,12 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
       prioritizeWelcomeBonus: z.boolean().optional().default(false).describe('Boost cards with active remaining welcome bonus spend'),
     },
     async ({ merchant = '', category = '', amount = 50, prioritizeWelcomeBonus = false }) => {
-      const { cards, transactions, offers } = await loadOwnerData(ownerId, db);
+      const { cards, transactions, offers } = await loadOwnerData(ownerId, db, {
+        cards: true,
+        transactions: true,
+        offers: true,
+        actions: false,
+      });
       const result = recommendCard({
         cards,
         offers,
@@ -97,7 +111,12 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
     'Return the user credit card wallet summary including multipliers, points balances, redemption modes, annual fees, and welcome bonus status.',
     {},
     async () => {
-      const { cards, offers } = await loadOwnerData(ownerId, db);
+      const { cards, offers } = await loadOwnerData(ownerId, db, {
+        cards: true,
+        transactions: false,
+        offers: true,
+        actions: false,
+      });
       const summary = cards.map((c) => ({
         id: c.id,
         name: c.name,
@@ -129,7 +148,12 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
       includeCompleted: z.boolean().optional().default(false).describe('Include rules already marked completed/dismissed'),
     },
     async ({ includeCompleted = false }) => {
-      const { cards, transactions, offers, completedKeys } = await loadOwnerData(ownerId, db);
+      const { cards, transactions, offers, completedKeys } = await loadOwnerData(ownerId, db, {
+        cards: true,
+        transactions: true,
+        offers: true,
+        actions: true,
+      });
       const plan = buildCoachingPlan({
         cards,
         transactions,
@@ -147,7 +171,12 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
       daysBack: z.number().int().positive().max(730).optional().describe('Optional lookback window in days'),
     },
     async ({ daysBack }) => {
-      const { cards, transactions, offers } = await loadOwnerData(ownerId, db);
+      const { cards, transactions, offers } = await loadOwnerData(ownerId, db, {
+        cards: true,
+        transactions: true,
+        offers: true,
+        actions: false,
+      });
       const filtered = filterTransactionsByDays(transactions, daysBack);
       const audit = auditTransactions({ cards, transactions: filtered, offers });
       return jsonContent({
@@ -171,7 +200,12 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
       daysBack: z.number().int().positive().max(730).optional().describe('Optional lookback window in days'),
     },
     async ({ daysBack }) => {
-      const { cards, transactions, offers } = await loadOwnerData(ownerId, db);
+      const { cards, transactions, offers } = await loadOwnerData(ownerId, db, {
+        cards: true,
+        transactions: true,
+        offers: true,
+        actions: false,
+      });
       const filtered = filterTransactionsByDays(transactions, daysBack);
       const audit = auditTransactions({ cards, transactions: filtered, offers });
       return jsonContent({
@@ -192,7 +226,12 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
       includeInactive: z.boolean().optional().default(false).describe('Include used or expired offers/credits'),
     },
     async ({ includeInactive = false }) => {
-      const { offers } = await loadOwnerData(ownerId, db);
+      const { offers } = await loadOwnerData(ownerId, db, {
+        cards: false,
+        transactions: false,
+        offers: true,
+        actions: false,
+      });
       const filtered = includeInactive
         ? offers
         : offers.filter((o) => !o.status || o.status === 'active');
@@ -215,7 +254,12 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
         return errorContent('Write scope required: this MCP token is read-only.');
       }
 
-      const { cards, transactions, offers } = await loadOwnerData(ownerId, db);
+      const { cards, transactions, offers } = await loadOwnerData(ownerId, db, {
+        cards: true,
+        transactions: true,
+        offers: true,
+        actions: false,
+      });
       const card = findWalletCard(cards, cardId);
       if (!card) {
         return errorContent(`Card "${cardId}" not found in your wallet.`);

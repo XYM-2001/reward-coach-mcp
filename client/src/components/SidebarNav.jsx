@@ -134,24 +134,20 @@ export default function SidebarNav({
         </nav>
 
         <div className="sidebar-footer">
-          <button
-            type="button"
-            className={`vault-chip ${vaultUnlocked ? 'unlocked' : ''}`}
-            onClick={handleVaultClick}
-          >
-            {vaultUnlocked ? (
-              <Unlock size={14} aria-hidden="true" />
-            ) : (
-              <Lock size={14} aria-hidden="true" />
-            )}
-            <span>
-              {vaultUnlocked
-                ? 'Vault unlocked'
-                : vaultExists
-                  ? 'Vault locked'
-                  : 'Vault not set up'}
-            </span>
-          </button>
+          {(vaultUnlocked || vaultExists) && (
+            <button
+              type="button"
+              className={`vault-chip ${vaultUnlocked ? 'unlocked' : ''}`}
+              onClick={handleVaultClick}
+            >
+              {vaultUnlocked ? (
+                <Unlock size={14} aria-hidden="true" />
+              ) : (
+                <Lock size={14} aria-hidden="true" />
+              )}
+              <span>{vaultUnlocked ? 'Vault unlocked' : 'Vault locked'}</span>
+            </button>
+          )}
 
           {user ? (
             <div className="account-box">

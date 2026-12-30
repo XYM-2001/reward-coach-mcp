@@ -58,7 +58,7 @@ export default function ConnectView({
             className={`tab-btn ${activeTab === 'models' ? 'active' : ''}`}
             onClick={() => onChangeTab('models')}
           >
-            AI Models &amp; Vault
+            AI Models
           </button>
         </div>
       </div>
@@ -76,6 +76,7 @@ export default function ConnectView({
         <VaultSyncView
           section={activeTab}
           onNavigate={onNavigate}
+          onOpenCsvImport={() => onNavigate('audit-csv')}
           user={user}
           cards={cards}
           vaultMeta={vaultMeta}

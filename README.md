@@ -1,68 +1,71 @@
 # RewardCoach
 
-A privacy-first credit card rewards coach, behavioral spending auditor, and stateless Model Context Protocol (MCP) server. Ask which card to swipe at any merchant, catch low-value redemption habits such as auto statement credits on transferable points, audit missed rewards across CSV or bank-synced transactions, and connect your AI assistant directly to your wallet without sharing card numbers or storing plaintext credentials on the server.
+**Use the right credit card, every time — privately, effortlessly, and right inside your AI assistant.**
 
-## Key Features
+RewardCoach is a privacy-first credit card rewards optimizer, spending coach, zero-knowledge bank/LLM vault, and stateless Model Context Protocol (MCP) server. Built for real everyday use with zero demo clutter: sign in, tap the cards you carry in 30 seconds, see your best card by category immediately, import statements or sync banks privately, and connect Antigravity, Claude, or ChatGPT in two clicks.
 
-- **Reactive Card Picker (`Quick Ask & Coach`)**: Enter a merchant, optional spend amount, category override, and welcome-bonus priority toggle to get an instant deterministic ranking of your cards—accounting for category multipliers, monthly spending caps, active merchant offers, unused recurring credits, and point valuations (CPP).
-- **Redemption Coaching & Auto-Statement-Credit Detection**: Automatically flags transferable-currency cards (such as Ultimate Rewards, Membership Rewards, Capital One Miles, ThankYou Points, and Bilt Points) configured for `auto_statement_credit` or low-CPP cashback, quantifies the value gap across your balance and annualized spend, lists transfer partners, and tracks completed/dismissed actions.
-- **Behavioral Spending Audit**: Evaluates historical transactions against the optimal card in your wallet to surface total missed rewards, annualized leak estimates, top categories, and habitual merchant leaks.
-- **Multi-Source Transaction Ingestion**:
-  - Manual quick-log form in the web UI or via MCP (`log_purchase`).
-  - Client-side bank CSV importer supporting Chase, Amex, Capital One, Citi, Discover, Apple Card, and generic `Date,Description,Category,Amount` statements (RFC-4180 quote handling, bill-payment filtering, and duplicate prevention).
-  - **SimpleFIN Bridge** integration (claim setup token and sync transactions on demand).
-  - **Plaid** integration (`sandbox` and `production` environments).
-- **Zero-Knowledge Encrypted Vault**: Bank tokens and bring-your-own-key (BYOK) LLM API keys are encrypted entirely in the browser using Web Crypto **PBKDF2-SHA256 (310,000 iterations, random 16-byte salt)** and **AES-256-GCM (random 12-byte IV)** before saving to Firestore. The passphrase stays only in React memory during an unlocked session and is never sent to the server.
-- **Built-In, BYOK, and Agent-Native AI Coaching**:
-  - **Built-in Instant Coach**: Zero-token deterministic natural-language parser running locally or via `/api/coach/chat`.
-  - **BYOK LLM Providers**: Gemini (`gemini-helium`, `gemini-4-neon`, `gemini-3.5-flash-lite` via `@google/genai` with `store: false`), OpenAI, Anthropic, or a custom HTTPS OpenAI-compatible endpoint (SSRF-guarded).
-  - **Stateless Streamable HTTP MCP Server (`/mcp`)**: Connect Antigravity, Claude, ChatGPT, or Gemini using revocable, SHA-256-hashed personal bearer tokens (`read` or `read` + `write` scopes) to reuse your assistant's existing token budget.
-- **Preview Mode with Zero Unauthenticated Reads**: Unauthenticated visitors explore a realistic `SAMPLE_PREVIEW_DATA` wallet with no unauthenticated Firestore queries, no `localStorage` persistence, and no real card numbers.
+## Why RewardCoach
 
-## Navigation Views
+| Pillar | What You Get |
+| --- | --- |
+| **Instant Card Picks** | Live merchant search, 1-tap category pills, and an always-ready **Your best card by category** cheat sheet tuned to your multipliers, point valuations (CPP), monthly caps, active offers, and optional welcome-bonus focus. |
+| **Redemption Rescue** | Automatically detects transferable-currency cards (Ultimate Rewards, Membership Rewards, Capital One Miles, ThankYou, Bilt) stuck on `auto_statement_credit` or low-CPP cashback, quantifies the yearly dollar loss, and offers a 1-click **Switch to Transfer Partners** fix. |
+| **Zero-Clutter Onboarding** | Signed-out visitors see only a calm Welcome screen with zero unauthenticated database reads. New signed-in wallets open an inline multi-select picker covering 25+ US cards and atomically seed built-in recurring credits in one batch write. |
+| **Agent-Native MCP Server** | Stateless Streamable HTTP `/mcp` endpoint with 8 owner-scoped tools and SHA-256-hashed revocable bearer tokens (`read` or `read` + `write`). Use your existing Antigravity / Claude / ChatGPT allowance with \$0 extra API fees. |
+| **Zero-Knowledge Privacy** | Never enter a card number, CVV, or bank login. Optional bank sync tokens (SimpleFIN Bridge / Plaid) and BYOK AI keys are encrypted in the browser with **PBKDF2-SHA256 (310,000 iterations)** + **AES-256-GCM** before saving — or run in **session-only mode** in memory. |
 
-1. **Quick Ask & Coach** — Live merchant recommendation bar, interactive coach chat, and prioritized coaching actions.
-2. **My Wallet** — Card roster, 25+ catalog library (`CARD_CATALOG`) plus custom card creation, built-in credit auto-seeding, redemption mode warnings, annual fee ROI, and welcome-bonus pacing.
-3. **Behavior & Audit** — KPI summary strip, spending category bars, frequent merchant leak flags, actual-vs-optimal transaction ledger, quick purchase logger, and CSV importer.
-4. **Offers & Credits** — Recurring statement credits and one-time merchant offers with expiry countdown badges and 1-click completion/reset controls.
-5. **Vault & Bank Sync** — Zero-knowledge passphrase lock/unlock controls, SimpleFIN Bridge setup, Plaid Link/sync setup, and BYOK LLM provider keys.
-6. **Agent & MCP** — Live `/mcp` endpoint URL, one-time token generator, scoped token management/revocation, and copy-paste MCP client configuration snippets.
+## Core Capabilities
+
+- **5-Tab Streamlined Interface**:
+  1. **Home** — Instant merchant/amount picker, category cheat sheet, 1-click `Log swipe`, top-3 **Worth fixing** coaching list with collapsible steps, and **Ask coach** chat (free deterministic zero-token coach by default; provider dropdown appears only when a BYOK key is unlocked).
+  2. **Cards** — Multi-select `Quick Pick` catalog (25+ US cards), issuer filter pills, realistic mini card visuals, bonus-only multiplier display, annual fee vs. tracked credit offset, redemption-mode warnings (shown only on transferable currencies), and collapsed `Advanced terms & multipliers`.
+  3. **Spending** — Focused empty-state onboarding with 1-click CSV upload, filename-based automatic card matching (e.g., `Chase_Sapphire_Dec.csv`), RFC-4180 client-side parsing with bill-payment filtering, unified 4-cell KPI strip, category spend bars, **Top places to switch**, and searchable desktop/mobile transaction ledger.
+  4. **Perks** — Recurring statement credits and one-time merchant offers with expiry countdown badges, remaining-budget tracking, and 1-click Mark Used / Reset controls.
+  5. **Connect** — Three clean hubs:
+     - **AI Assistants** — 2-click **Connect Antigravity** wizard that mints a hashed token, pre-fills the JSON snippet, and shows tabbed setup steps for Antigravity, Claude/ChatGPT, or raw URL/token.
+     - **Bank Sync** — CSV-first instant import card, optional **SimpleFIN Bridge** read-only auto-sync, and collapsible **Plaid** developer keys.
+     - **AI Models** — Tabbed provider switcher (`Gemini`, `OpenAI`, `Anthropic`, `Custom API`) backed by the client-side encrypted vault.
+- **Deterministic Shared Engine (`src/shared/rewardsEngine.js`)**: Pure, zero-dependency JavaScript executed identically in the browser, REST API, and MCP tools so card picks and audits never diverge between UI and AI agents.
+- **Multi-Source Transaction Ingestion**: 1-click swipe logging on Home, manual modal logging, browser-parsed CSV imports, SimpleFIN Bridge, Plaid (`sandbox` / `production`), and MCP `log_purchase`.
+- **Flexible AI Routing**: Antigravity/external MCP agent (reuses assistant quota), free built-in deterministic coach, Gemini (`@google/genai` with `store: false`), OpenAI, Anthropic, or SSRF-guarded custom HTTPS OpenAI-compatible endpoints.
+
+## Engineering Highlights (Measured)
+
+| Metric | Value | Notes |
+| --- | --- | --- |
+| **1,000-tx × 5-card audit** | **`91.03 ms`** | Incremental `O(N log N)` per-month spend map replaced the original `O(N²)` prior-transaction re-scan. |
+| **Bank sync Firestore queries** | **`8 → 3` (-62.5%)** | Single-pass `auditTransactions` computes both new row scores and summary totals without re-reading collections. |
+| **MCP Firestore reads** | **Up to `-75%`** | Per-tool selective collection loading (`list_active_offers_and_credits` reads 1 of 4 collections) + bounded 30s token TTL cache. |
+| **App entry JS chunk** | **`103.47 kB`** (`31.20 kB` gzip) | Split from a single `957 kB` bundle via Vite 8 `codeSplitting.groups` + `React.lazy` view loading. |
+| **Vendor cache efficiency** | **1-year immutable** | Hashed `dist/assets/*` served with `Cache-Control: public, max-age=31536000, immutable`; API/MCP forced `no-store`. |
+| **Automated verification** | **27/27 tests passing** | 9 `node:test` suites covering engine math, cap resets, vault AES-256-GCM crypto, SSRF guards, MCP E2E, and instant cache revocation. |
+| **Production build time** | **`1.05s`** | Vite 8 + Rolldown bundling on Node.js 22. |
+
+See [Performance & Optimization](docs/PERFORMANCE_AND_OPTIMIZATION.md) for full methodology and chunk tables.
+
+## Quick Start (End Users)
+
+1. Open your deployed app at `<YOUR_SERVICE_URL>` and click **Sign in with Google**.
+2. On **Home** (or **Cards**), select the credit cards in your wallet and click **Add N cards** — built-in recurring statement credits are seeded atomically.
+3. Click **Import CSV** in **Spending** to drop a statement from Chase, Amex, Capital One, Citi, Discover, or Apple Card (parsed locally; bill payments skipped).
+4. Open **Connect → AI Assistants**, click **Connect Antigravity**, copy the pre-filled JSON snippet into your MCP client config, and ask: *"I'm going to dinner for \$85, which card should I use?"*
 
 ## MCP Tools (`/mcp`)
 
-All MCP tools execute against a fresh stateless `McpServer` + `StreamableHTTPServerTransport` bound to the authenticated token's `{ ownerId, scopes }`:
+All calls authenticate with `Authorization: Bearer <YOUR_MCP_TOKEN>` over stateless Streamable HTTP (`POST /mcp`):
 
 | Tool | Scope | Purpose |
 | --- | --- | --- |
-| `recommend_card` | `read` | Rank cards in the user's wallet for a merchant, category, and amount. |
-| `get_wallet_summary` | `read` | Summarize cards, fees, multipliers, balances, and redemption modes. |
-| `get_coaching_plan` | `read` | Return prioritized coaching alerts excluding dismissed/completed keys. |
-| `audit_missed_rewards` | `read` | Audit logged transactions for missed rewards and annualized leak. |
-| `get_spending_behavior` | `read` | Break down spending by category, merchant, and suboptimal habits. |
+| `recommend_card` | `read` | Rank wallet cards for a merchant, category, and amount. |
+| `get_wallet_summary` | `read` | Summarize cards, annual fees, multipliers, balances, and redemption modes. |
+| `get_coaching_plan` | `read` | Return prioritized redemption, habit, perk, cap, bonus, and fee ROI alerts. |
+| `audit_missed_rewards` | `read` | Compare earned vs. optimal rewards and estimate annualized leaks. |
+| `get_spending_behavior` | `read` | Analyze top categories, merchants, and recurring habit leaks. |
 | `list_active_offers_and_credits` | `read` | List active merchant offers and unused recurring credits. |
-| `log_purchase` | `write` | Record a purchase transaction and compute optimal-card missed value. |
-| `add_or_update_offer` | `write` | Add or update a merchant offer or recurring statement credit. |
+| `log_purchase` | `write` | Record a purchase and score missed rewards against the wallet. |
+| `add_or_update_offer` | `write` | Create or update a merchant offer or recurring credit. |
 
-### Connecting an AI Client
-
-1. Sign in to the web app and open **Agent & MCP**.
-2. Generate a personal bearer token (choose **Read-only** or **Read + Write**). Copy it immediately—plaintext tokens are displayed only once and stored server-side solely as SHA-256 hashes.
-3. Configure your MCP client to call `<YOUR_SERVICE_URL>/mcp` over Streamable HTTP with header `Authorization: Bearer <YOUR_MCP_TOKEN>`.
-
-Example MCP client JSON configuration:
-
-```json
-{
-  "mcpServers": {
-    "reward-coach": {
-      "url": "<YOUR_SERVICE_URL>/mcp",
-      "headers": {
-        "Authorization": "Bearer <YOUR_MCP_TOKEN>"
-      }
-    }
-  }
-}
-```
+See [MCP Integration Guide](docs/MCP_INTEGRATION.md) for full schemas, Antigravity App/IDE/CLI configuration, Claude/ChatGPT setup, and `curl` verification commands.
 
 ## Local Development
 
@@ -73,48 +76,37 @@ Example MCP client JSON configuration:
 
 ### Setup
 
-1. Clone the repository and install dependencies:
+```bash
+git clone <YOUR_REPO_URL>
+cd reward-coach-mcp
+npm install
+cp firebase-applet-config.example.json firebase-applet-config.json
+cp .env.example .env
+```
 
-   ```bash
-   git clone <YOUR_REPO_URL>
-   cd reward-coach-mcp
-   npm install
-   ```
+Fill in `firebase-applet-config.json` with your Firebase web config (`"firestoreDatabaseId": "reward-coach-db"`). Bank credentials and BYOK LLM API keys belong in the browser-encrypted vault — **not** in server environment variables.
 
-2. Create your local config files from the provided examples (both are gitignored so credentials are never committed):
+Run backend and frontend in separate terminals:
 
-   ```bash
-   cp firebase-applet-config.example.json firebase-applet-config.json
-   cp .env.example .env
-   ```
+```bash
+npm start   # Express API, /mcp, and static dist/ on http://localhost:8080
+npm run dev # Vite dev server with /api and /mcp proxy to localhost:8080
+```
 
-   Populate `firebase-applet-config.json` with your Firebase web app config and ensure `"firestoreDatabaseId": "reward-coach-db"` matches your database ID. Note that bank tokens and BYOK LLM keys live in the browser-encrypted vault, **not** in server environment variables.
-
-3. Run the backend and Vite dev server in separate terminals:
-
-   ```bash
-   npm start
-   ```
-
-   ```bash
-   npm run dev
-   ```
-
-   The Vite dev server proxies `/api` and `/mcp` requests to `http://localhost:8080`. Always open `http://localhost:<VITE_PORT>` (not `127.0.0.1`) so Firebase Google Sign-In popup origins match.
+Always open `http://localhost:<VITE_PORT>` (not `127.0.0.1`) so Firebase Google Sign-In popup origins match.
 
 ### Verification Commands
 
 ```bash
-npm test              # Run Node unit tests for the shared rewards engine
-npm run lint:rules    # Lint firestore.rules with @firebase/eslint-plugin-security-rules
-npm run build         # Build production frontend bundle into dist/
+npm test              # 27 unit, crypto, HTTP, and Streamable HTTP MCP E2E tests
+npm run lint:rules    # ESLint security rules check on firestore.rules
+npm run build         # Production Vite build into dist/
+node --check server.js
 ```
 
-## Deployment Overview
+## Deployment Overview (Cloud Run + Firestore)
 
-RewardCoach deploys as a single Node.js 22 service serving both the built SPA (`dist/`), the REST API (`/api/*`), and the stateless MCP endpoint (`/mcp`):
-
-1. **Release Firestore security rules** for database `reward-coach-db`:
+1. Release Firestore rules:
 
    ```bash
    gcloud alpha firebase security-rules release "cloud.firestore/reward-coach-db" \
@@ -124,13 +116,13 @@ RewardCoach deploys as a single Node.js 22 service serving both the built SPA (`
      --quiet
    ```
 
-2. **Build the frontend bundle**:
+2. Build production frontend assets:
 
    ```bash
    npm run build
    ```
 
-3. **Deploy to Cloud Run** (using placeholders for your project and region):
+3. Deploy single Node.js 22 Cloud Run service (free-tier-friendly flags):
 
    ```bash
    gcloud alpha run deploy reward-coach \
@@ -147,8 +139,7 @@ RewardCoach deploys as a single Node.js 22 service serving both the built SPA (`
      --quiet
    ```
 
-4. **Authorize Firebase Auth domains**: Add the deployed hostname(s) from `<YOUR_SERVICE_URL>` alongside `http://localhost` via your Firebase Authentication provider configuration.
-5. **Verify health**:
+4. Authorize your Cloud Run hostname(s) in Firebase Authentication → Authorized domains, then verify:
 
    ```bash
    curl -sf "<YOUR_SERVICE_URL>/api/health"
@@ -158,27 +149,34 @@ RewardCoach deploys as a single Node.js 22 service serving both the built SPA (`
 
 ```text
 reward-coach-mcp/
-├── client/                     # React + Vite + Vanilla CSS web application
+├── client/                       # React 19 + Vite 8 + Vanilla CSS SPA
 │   └── src/
-│       ├── components/         # Six views plus shared layout/modal components
-│       ├── lib/firebase.js     # Firebase Auth (popup) & Firestore initialization
-│       └── lib/vaultCrypto.js  # Web Crypto PBKDF2-SHA256 + AES-256-GCM vault
+│       ├── components/           # Welcome gate, CardPickerGrid, 5 views, Modal
+│       ├── lib/firebase.js       # Popup-only Google Auth & Firestore client
+│       ├── lib/vaultCrypto.js    # PBKDF2-SHA256 + AES-256-GCM browser vault
+│       └── styles/main.css       # Calm editorial fintech design tokens & CSS
 ├── src/
-│   ├── shared/rewardsEngine.js # Pure JS engine shared by browser & Node server
-│   └── server/                 # Firebase Admin, Auth, bank adapters, LLM router, MCP
-├── tests/rewardsEngine.test.js # Node built-in test runner unit tests
-├── server.js                   # Express host (API + /mcp + static dist/)
-├── firestore.rules             # Least-privilege Firestore security rules
-├── firebase-blueprint.json     # Collection schema blueprint
-├── ARCHITECTURE.md             # System architecture, diagrams & data model
-└── SECURITY.md                 # Threat model, cryptography & hygiene checklist
+│   ├── shared/rewardsEngine.js   # Shared O(N log N) pure-JS rewards engine
+│   └── server/                   # authMiddleware (TTL cache), bankAdapters, llmRouter, mcpServer
+├── tests/                        # 27 tests (rewardsEngine + HTTP/MCP E2E)
+├── docs/
+│   ├── PRODUCT_AND_UX.md         # Product positioning, UX flows & design system
+│   ├── PERFORMANCE_AND_OPTIMIZATION.md # Benchmarks, query reductions & chunk splits
+│   └── MCP_INTEGRATION.md        # Full 8-tool MCP spec & client setup guide
+├── server.js                     # Express host (API, /mcp, caching, SIGTERM shutdown)
+├── firestore.rules               # Strict owner-isolated schema validation rules
+├── ARCHITECTURE.md               # System diagrams, data model & routing design
+└── SECURITY.md                   # Threat model, cryptography & hygiene checklist
 ```
 
 ## Documentation
 
 - [Architecture & Data Model](ARCHITECTURE.md)
 - [Security & Privacy Model](SECURITY.md)
+- [Product Wellness & UX Design](docs/PRODUCT_AND_UX.md)
+- [Performance & Optimization Report](docs/PERFORMANCE_AND_OPTIMIZATION.md)
+- [MCP Integration & Tool Reference](docs/MCP_INTEGRATION.md)
 
 ## Disclaimer
 
-RewardCoach is an educational and personal optimization prototype—not financial advice. Review issuer terms, redemption values, and the Firestore security rules (`firestore.rules`) before deploying broadly or sharing with other users.
+RewardCoach is a personal rewards optimization tool and reference architecture — not financial advice. Always review card issuer terms, current point valuations, and `firestore.rules` before operating a multi-tenant public deployment.

@@ -347,38 +347,6 @@ a {
   max-width: 100%;
 }
 
-/* Subtle Preview Banner */
-.preview-banner {
-  background-color: var(--bg-card);
-  color: var(--text-secondary);
-  padding: 9px 36px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  font-size: 13px;
-  border-bottom: 1px solid var(--border-hairline);
-}
-
-.preview-banner-text {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.preview-banner strong {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.banner-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
 .auth-alert-banner {
   background-color: var(--status-warn-soft);
   border: 1px solid #ecd9b2;
@@ -1753,13 +1721,6 @@ a {
     padding-bottom: 72px;
   }
 
-  .preview-banner {
-    padding: 10px 16px;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-  }
-
   .main-content {
     padding: 18px 16px 32px;
     gap: 18px;
@@ -1968,61 +1929,276 @@ a {
   font-size: 13.5px;
 }
 
-/* 3-Step Quick Setup Strip */
-.step-strip {
+/* Streamlined Home Picker */
+.hero-controls-simple {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  background-color: var(--bg-card);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  box-shadow: var(--shadow-xs);
+  grid-template-columns: minmax(0, 1fr) 150px auto;
+  gap: 12px;
+  align-items: flex-end;
 }
 
-.step-strip-item {
-  padding: 16px 18px;
-  border-right: 1px solid var(--border-hairline);
+.subtle-next-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  flex-wrap: wrap;
+}
+
+/* Best Card Cheat Sheet */
+.cheat-sheet-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.cheat-sheet-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cheat-sheet-item {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  padding: 12px 13px;
+  text-align: left;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
   min-width: 0;
 }
 
-.step-strip-item:last-child {
-  border-right: none;
+.cheat-sheet-item:hover {
+  border-color: var(--border-strong);
+  background-color: var(--bg-card);
 }
 
-.step-num {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background-color: var(--brand-primary-soft);
-  color: var(--brand-primary);
-  font-size: 11.5px;
-  font-weight: 600;
-  display: inline-flex;
+.cheat-sheet-cat {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.cheat-sheet-card-row {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  font-variant-numeric: tabular-nums;
-  margin-bottom: 2px;
+  gap: 10px;
+  min-width: 0;
 }
 
-.step-title {
+.cheat-sheet-meta {
+  min-width: 0;
+}
+
+.cheat-sheet-card-name {
   font-size: 13.5px;
   font-weight: 600;
   color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.step-desc {
-  font-size: 12.5px;
+/* Multi-Select Card Picker Grid */
+.card-picker-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.card-picker-search-wrap {
+  position: relative;
+}
+
+.card-picker-search-icon {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.issuer-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.card-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  max-height: 440px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.card-picker-grid-compact {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-height: 360px;
+}
+
+.card-picker-tile {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-card);
+  padding: 11px 12px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+  min-width: 0;
+}
+
+.card-picker-tile:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background-color: var(--bg-subtle);
+}
+
+.card-picker-tile.selected {
+  border-color: var(--brand-primary);
+  background-color: var(--brand-primary-soft);
+}
+
+.card-picker-tile.added {
+  opacity: 0.62;
+  cursor: default;
+  background-color: var(--bg-subtle);
+}
+
+.card-picker-tile-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.card-picker-tile-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.card-picker-tile-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.25;
+  margin-bottom: 2px;
+}
+
+.card-picker-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-card);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: transparent;
+}
+
+.card-picker-check.checked {
+  border-color: var(--brand-primary);
+  background-color: var(--brand-primary);
+  color: #ffffff;
+}
+
+.card-picker-check.added {
+  border-color: var(--status-positive);
+  background-color: var(--status-positive-soft);
+  color: var(--status-positive);
+}
+
+.card-picker-tile-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.card-picker-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
+}
+
+/* Progressive Disclosure */
+.advanced-details {
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 10px;
+}
+
+.advanced-details summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--text-secondary);
-  line-height: 1.45;
+  cursor: pointer;
+  user-select: none;
+}
+
+.advanced-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.advanced-details summary:hover {
+  color: var(--text-primary);
+}
+
+.advanced-details[open] summary svg {
+  transform: rotate(90deg);
+}
+
+.advanced-details summary svg {
+  transition: transform 140ms ease;
+}
+
+.advanced-details-body {
+  margin-top: 14px;
+}
+
+/* Ordered Setup Steps */
+.setup-steps-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
 .btn-lg {
   padding: 11px 20px;
   font-size: 14px;
   border-radius: var(--radius-sm);
+}
+
+@media (max-width: 1080px) {
+  .card-picker-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 768px) {
@@ -2038,16 +2214,14 @@ a {
     font-size: 14.5px;
   }
 
-  .step-strip {
+  .hero-controls-simple,
+  .cheat-sheet-grid,
+  .card-picker-grid,
+  .card-picker-grid-compact {
     grid-template-columns: 1fr;
   }
 
-  .step-strip-item {
-    border-right: none;
-    border-bottom: 1px solid var(--border-hairline);
-  }
-
-  .step-strip-item:last-child {
-    border-bottom: none;
+  .card-picker-grid {
+    max-height: none;
   }
 }

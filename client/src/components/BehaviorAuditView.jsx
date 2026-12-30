@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   FileSpreadsheet,
   Plus,
@@ -15,12 +15,61 @@ import {
   formatShortDate,
 } from './Modal.jsx';
 
+const CARD_MATCH_KEYWORDS = [
+  'sapphire reserve',
+  'sapphire preferred',
+  'sapphire',
+  'freedom flex',
+  'freedom unlimited',
+  'freedom',
+  'venture x',
+  'venture',
+  'savor',
+  'platinum',
+  'blue cash',
+  'gold',
+  'double cash',
+  'custom cash',
+  'bilt',
+  'apple',
+  'discover',
+  'chase',
+  'amex',
+  'capital one',
+  'citi',
+];
+
+function matchCardFromFilename(filename = '', cards = []) {
+  const lower = String(filename || '').toLowerCase().replace(/[_-]+/g, ' ');
+  if (!lower || !cards.length) return '';
+
+  // Direct card name substring match first
+  for (const card of cards) {
+    const cname = String(card.name || '').toLowerCase();
+    if (cname && lower.includes(cname)) return card.id;
+  }
+
+  // Known product / issuer keyword match
+  for (const kw of CARD_MATCH_KEYWORDS) {
+    if (!lower.includes(kw)) continue;
+    const hit = cards.find((c) => {
+      const hay = `${c.name || ''} ${c.issuer || ''}`.toLowerCase();
+      return hay.includes(kw);
+    });
+    if (hit) return hit.id;
+  }
+  return '';
+}
+
 export default function BehaviorAuditView({
   cards,
   audit,
   categories,
   inferCategory,
   parseBankCsv,
+  autoOpenCsv = false,
+  onClearAutoOpenCsv,
+  onNavigate,
   onLogPurchase,
   onImportTransactions,
   onDeleteTransaction,
@@ -38,6 +87,13 @@ export default function BehaviorAuditView({
   const todayStr = new Date().toISOString().slice(0, 10);
   const [logModalOpen, setLogModalOpen] = useState(false);
   const [csvModalOpen, setCsvModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (autoOpenCsv) {
+      setCsvModalOpen(true);
+      onClearAutoOpenCsv?.();
+    }
+  }, [autoOpenCsv, onClearAutoOpenCsv]);
 
   const [merchant, setMerchant] = useState('');
   const [amount, setAmount] = useState('');
@@ -127,6 +183,8 @@ export default function BehaviorAuditView({
     if (!file) return;
     const text = await file.text();
     setCsvText(text);
+    const matchedId = matchCardFromFilename(file.name, cards);
+    if (matchedId) setCsvSelectedCardId(matchedId);
   };
 
   const handleImportCsv = async () => {
@@ -168,63 +226,107 @@ export default function BehaviorAuditView({
             See where you spend and how much extra value your wallet could earn.
           </p>
         </div>
-        <div className="row">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => setCsvModalOpen(true)}
-          >
-            <Upload size={15} aria-hidden="true" />
-            <span>Import CSV</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setLogModalOpen(true)}
-          >
-            <Plus size={15} aria-hidden="true" />
-            <span>Log purchase</span>
-          </button>
-        </div>
+        {sortedTransactions.length > 0 && (
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setCsvModalOpen(true)}
+            >
+              <Upload size={15} aria-hidden="true" />
+              <span>Import CSV</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setLogModalOpen(true)}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>Log purchase</span>
+            </button>
+          </div>
+        )}
       </div>
 
-      <div className="metric-strip metric-strip-4">
-        <div className="metric-cell">
-          <div className="metric-cell-label">Total spent</div>
-          <div className="metric-cell-value">{formatCurrency(totalSpent, { decimals: 0 })}</div>
-          <div className="metric-cell-note num">{sortedTransactions.length} purchases</div>
-        </div>
-        <div className="metric-cell">
-          <div className="metric-cell-label">Rewards earned</div>
-          <div className="metric-cell-value positive">{formatCurrency(totalEarned)}</div>
-          <div className="metric-cell-note num">
-            {totalSpent > 0 ? formatPct((totalEarned / totalSpent) * 100) : '0.0%'} avg return
+      {sortedTransactions.length === 0 ? (
+        <section className="panel" style={{ padding: '40px 24px', textAlign: 'center' }}>
+          <div className="stack" style={{ alignItems: 'center', gap: 10, maxWidth: 440, margin: '0 auto' }}>
+            <h2 style={{ fontSize: 19, fontWeight: 600, letterSpacing: '-0.02em' }}>
+              See where you&apos;re missing rewards
+            </h2>
+            <p className="small secondary">
+              Upload a CSV export from Chase, Amex, Capital One, Citi, Discover, or Apple Card. It
+              parses locally in your browser and skips bill payments automatically.
+            </p>
+            <div className="row" style={{ justifyContent: 'center', marginTop: 6 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setCsvModalOpen(true)}
+              >
+                <Upload size={15} aria-hidden="true" />
+                <span>Import bank CSV</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setLogModalOpen(true)}
+              >
+                <Plus size={15} aria-hidden="true" />
+                <span>Log purchase</span>
+              </button>
+            </div>
+            {onNavigate && (
+              <button
+                type="button"
+                className="btn-link small"
+                style={{ marginTop: 4 }}
+                onClick={() => onNavigate('banks')}
+              >
+                Set up automatic bank sync
+              </button>
+            )}
           </div>
-        </div>
-        <div className="metric-cell">
-          <div className="metric-cell-label">Missed value</div>
-          <div className={`metric-cell-value ${totalMissed > 0 ? 'danger' : 'positive'}`}>
-            {formatCurrency(totalMissed)}
+        </section>
+      ) : (
+        <>
+          <div className="metric-strip metric-strip-4">
+            <div className="metric-cell">
+              <div className="metric-cell-label">Total spent</div>
+              <div className="metric-cell-value">{formatCurrency(totalSpent, { decimals: 0 })}</div>
+              <div className="metric-cell-note num">{sortedTransactions.length} purchases</div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-cell-label">Rewards earned</div>
+              <div className="metric-cell-value positive">{formatCurrency(totalEarned)}</div>
+              <div className="metric-cell-note num">
+                {totalSpent > 0 ? formatPct((totalEarned / totalSpent) * 100) : '0.0%'} avg return
+              </div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-cell-label">Missed value</div>
+              <div className={`metric-cell-value ${totalMissed > 0 ? 'danger' : 'positive'}`}>
+                {formatCurrency(totalMissed)}
+              </div>
+              <div className="metric-cell-note">Left on the table</div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-cell-label">Est. yearly gap</div>
+              <div className={`metric-cell-value ${annualizedLeak > 0 ? 'danger' : 'positive'}`}>
+                {formatCurrency(annualizedLeak, { decimals: 0 })}
+              </div>
+              <div className="metric-cell-note">Projected 12 months</div>
+            </div>
           </div>
-          <div className="metric-cell-note">Left on the table</div>
-        </div>
-        <div className="metric-cell">
-          <div className="metric-cell-label">Est. yearly gap</div>
-          <div className={`metric-cell-value ${annualizedLeak > 0 ? 'danger' : 'positive'}`}>
-            {formatCurrency(annualizedLeak, { decimals: 0 })}
-          </div>
-          <div className="metric-cell-note">Projected 12 months</div>
-        </div>
-      </div>
 
-      <div className="two-col-grid">
-        <section className="panel">
-          <div className="panel-header">
-            <h2 className="panel-title">Top categories</h2>
-          </div>
-          {!audit.topCategories || audit.topCategories.length === 0 ? (
-            <p className="small muted">Log or import transactions to see your spending mix.</p>
-          ) : (
+          <div className="two-col-grid">
+            <section className="panel">
+              <div className="panel-header">
+                <h2 className="panel-title">Top categories</h2>
+              </div>
+              {!audit.topCategories || audit.topCategories.length === 0 ? (
+                <p className="small muted">Log or import transactions to see your spending mix.</p>
+              ) : (
             <div className="stack-sm" style={{ gap: 12 }}>
               {audit.topCategories.slice(0, 6).map((cat) => {
                 const spend = Number(cat.spentUsd ?? cat.totalSpent ?? cat.amount ?? 0);
@@ -481,6 +583,8 @@ export default function BehaviorAuditView({
           </>
         )}
       </section>
+        </>
+      )}
 
       {/* Log Purchase Modal */}
       <Modal

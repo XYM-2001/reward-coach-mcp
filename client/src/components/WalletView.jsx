@@ -1,12 +1,13 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ChevronRight,
   Pencil,
   Plus,
-  Search,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import CardPickerGrid from './CardPickerGrid.jsx';
 import {
   MiniCardArt,
   Modal,
@@ -38,8 +39,6 @@ function buildEmptyCardForm() {
     welcomeBonusDeadline: '',
     transferPartnersText: '',
     notes: '',
-    seedBuiltInCredits: true,
-    builtInCredits: [],
   };
 }
 
@@ -66,8 +65,6 @@ function cardToForm(card) {
     welcomeBonusDeadline: String(wb.deadline || ''),
     transferPartnersText: Array.isArray(card.transferPartners) ? card.transferPartners.join(', ') : '',
     notes: card.notes || '',
-    seedBuiltInCredits: false,
-    builtInCredits: [],
   };
 }
 
@@ -76,33 +73,30 @@ export default function WalletView({
   offers,
   categories,
   catalog,
-  user,
-  onLoadStarterWallet,
+  autoOpenCustomCard = false,
+  onClearAutoOpenCustomCard,
+  onAddCardsBatch,
   onSaveCard,
   onUpdateRedemptionMode,
   onDeleteCard,
-  onSeedCredits,
 }) {
-  const searchId = useId();
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState('pick'); // 'pick' | 'custom'
   const [editingCardId, setEditingCardId] = useState(null);
-  const [catalogSearch, setCatalogSearch] = useState('');
-  const [selectedCatalogId, setSelectedCatalogId] = useState('');
   const [form, setForm] = useState(buildEmptyCardForm);
   const [multCat, setMultCat] = useState('dining');
   const [multRate, setMultRate] = useState('3');
   const [saving, setSaving] = useState(false);
 
-  const filteredCatalog = useMemo(() => {
-    const q = catalogSearch.trim().toLowerCase();
-    if (!q) return catalog;
-    return catalog.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.issuer.toLowerCase().includes(q) ||
-        c.rewardCurrency.toLowerCase().includes(q)
-    );
-  }, [catalog, catalogSearch]);
+  useEffect(() => {
+    if (autoOpenCustomCard) {
+      setEditingCardId(null);
+      setForm(buildEmptyCardForm());
+      setModalMode('custom');
+      setModalOpen(true);
+      onClearAutoOpenCustomCard?.();
+    }
+  }, [autoOpenCustomCard, onClearAutoOpenCustomCard]);
 
   const creditsByCard = useMemo(() => {
     const map = new Map();
@@ -134,47 +128,18 @@ export default function WalletView({
       isTransferableCurrency(c.rewardCurrency, c.transferPartners)
   ).length;
 
-  const openAddModal = () => {
+  const openAddModal = (mode = 'pick') => {
     setEditingCardId(null);
-    setSelectedCatalogId('');
-    setCatalogSearch('');
     setForm(buildEmptyCardForm());
+    setModalMode(mode);
     setModalOpen(true);
   };
 
   const openEditModal = (card) => {
     setEditingCardId(card.id);
-    setSelectedCatalogId('');
     setForm(cardToForm(card));
+    setModalMode('custom');
     setModalOpen(true);
-  };
-
-  const applyCatalogCard = (catCard) => {
-    setSelectedCatalogId(catCard.catalogId);
-    setForm({
-      name: catCard.name,
-      issuer: catCard.issuer,
-      network: catCard.network || 'Visa',
-      last4: '',
-      annualFee: String(catCard.annualFee ?? 0),
-      rewardCurrency: catCard.rewardCurrency || 'Points',
-      pointValueCents: String(catCard.pointValueCents ?? 1),
-      pointsBalance: '0',
-      redemptionMode: catCard.defaultRedemptionMode || 'transfer_partners',
-      multipliers: { ...(catCard.multipliers || { other: 1 }) },
-      monthlyCaps: { ...(catCard.monthlyCaps || {}) },
-      welcomeBonusActive: false,
-      welcomeBonusTargetSpend: '4000',
-      welcomeBonusCurrentSpend: '0',
-      welcomeBonusRewardValue: '600',
-      welcomeBonusDeadline: '',
-      transferPartnersText: Array.isArray(catCard.transferPartners)
-        ? catCard.transferPartners.join(', ')
-        : '',
-      notes: '',
-      seedBuiltInCredits: Array.isArray(catCard.builtInCredits) && catCard.builtInCredits.length > 0,
-      builtInCredits: Array.isArray(catCard.builtInCredits) ? catCard.builtInCredits : [],
-    });
   };
 
   const addMultiplier = () => {
@@ -192,6 +157,12 @@ export default function WalletView({
       delete next[key];
       return { ...prev, multipliers: next };
     });
+  };
+
+  const handleBatchAdd = async (selected) => {
+    const ok = await onAddCardsBatch(selected);
+    if (ok) setModalOpen(false);
+    return ok;
   };
 
   const handleSubmit = async (e) => {
@@ -245,13 +216,6 @@ export default function WalletView({
 
       const savedId = await onSaveCard(payload, editingCardId);
       if (!savedId) return;
-      if (
-        !editingCardId &&
-        form.seedBuiltInCredits &&
-        form.builtInCredits.length > 0
-      ) {
-        await onSeedCredits(savedId, payload.name, form.builtInCredits);
-      }
       setModalOpen(false);
     } finally {
       setSaving(false);
@@ -264,592 +228,588 @@ export default function WalletView({
         <div>
           <h1 className="page-title">Cards</h1>
           <p className="page-subtitle">
-            Earn rates, point values, and redemption settings. Card numbers are never collected.
+            Earn rates, balances, and redemption settings. Card numbers are never collected.
           </p>
         </div>
-        <button type="button" className="btn btn-primary" onClick={openAddModal}>
-          <Plus size={15} aria-hidden="true" />
-          <span>Add card</span>
-        </button>
-      </div>
-
-      <div className="metric-strip metric-strip-4">
-        <div className="metric-cell">
-          <div className="metric-cell-label">Cards</div>
-          <div className="metric-cell-value">{cards.length}</div>
-          <div className="metric-cell-note">No card numbers stored</div>
-        </div>
-        <div className="metric-cell">
-          <div className="metric-cell-label">Points value</div>
-          <div className="metric-cell-value positive">{formatCurrency(totalPointsValue, { decimals: 0 })}</div>
-          <div className="metric-cell-note">At current valuations</div>
-        </div>
-        <div className="metric-cell">
-          <div className="metric-cell-label">Annual fees</div>
-          <div className="metric-cell-value">{formatCurrency(totalAnnualFees, { decimals: 0 })}</div>
-          <div className="metric-cell-note">Offset via tracked credits</div>
-        </div>
-        <div className="metric-cell">
-          <div className="metric-cell-label">Alerts</div>
-          <div className={`metric-cell-value ${autoCreditWarnings > 0 ? 'danger' : 'positive'}`}>
-            {autoCreditWarnings}
-          </div>
-          <div className="metric-cell-note">
-            {autoCreditWarnings > 0 ? 'Auto-credit leaks' : 'All healthy'}
-          </div>
-        </div>
+        {cards.length > 0 && (
+          <button type="button" className="btn btn-primary" onClick={() => openAddModal('pick')}>
+            <Plus size={15} aria-hidden="true" />
+            <span>Add card</span>
+          </button>
+        )}
       </div>
 
       {cards.length === 0 ? (
-        <div className="empty-state">
-          <h3>No cards yet</h3>
-          <p className="small">Add cards from our library of {catalog.length} major US rewards cards.</p>
-          <div className="row" style={{ justifyContent: 'center', marginTop: 12 }}>
-            <button type="button" className="btn btn-primary" onClick={openAddModal}>
-              <Plus size={14} /> Add first card
-            </button>
-            {user && onLoadStarterWallet && (
-              <button type="button" className="btn btn-secondary" onClick={onLoadStarterWallet}>
-                Load sample cards
-              </button>
-            )}
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">Add your cards</h2>
+              <p className="panel-desc">
+                Select cards from the library below — built-in statement credits are added
+                automatically.
+              </p>
+            </div>
           </div>
-        </div>
+          <CardPickerGrid
+            catalog={catalog}
+            categories={categories}
+            existingCards={cards}
+            onAddCardsBatch={onAddCardsBatch}
+            onOpenCustomCard={() => openAddModal('custom')}
+          />
+        </section>
       ) : (
-        <div className="wallet-grid">
-          {cards.map((card) => {
-            const transferable = isTransferableCurrency(card.rewardCurrency, card.transferPartners);
-            const hasAutoLeak = transferable && card.redemptionMode === 'auto_statement_credit';
-            const matchedCatalog = catalog.find(
-              (cat) =>
-                (card.catalogId && cat.catalogId === card.catalogId) ||
-                String(cat.name || '').trim().toLowerCase() ===
-                  String(card.name || '').trim().toLowerCase()
-            );
-            const potentialCpp = Math.max(
-              Number(card.pointValueCents) || 0,
-              Number(matchedCatalog?.pointValueCents) || 1.8,
-              1.8
-            );
-            const estValue =
-              ((Number(card.pointsBalance) || 0) * (Number(card.pointValueCents) || 1)) / 100;
-            const annualCredits = creditsByCard.get(card.id) || 0;
-            const wb = card.welcomeBonus || {};
-            const wbSpent = Number(wb.spent ?? wb.currentSpend ?? 0);
-            const wbPct =
-              wb.active && wb.targetSpend > 0
-                ? Math.min(100, Math.round((wbSpent / wb.targetSpend) * 100))
-                : 0;
-            const selectId = `redeem-${card.id}`;
+        <>
+          <div className="metric-strip metric-strip-4">
+            <div className="metric-cell">
+              <div className="metric-cell-label">Cards</div>
+              <div className="metric-cell-value">{cards.length}</div>
+              <div className="metric-cell-note">No card numbers stored</div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-cell-label">Points value</div>
+              <div className="metric-cell-value positive">{formatCurrency(totalPointsValue, { decimals: 0 })}</div>
+              <div className="metric-cell-note">At current valuations</div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-cell-label">Annual fees</div>
+              <div className="metric-cell-value">{formatCurrency(totalAnnualFees, { decimals: 0 })}</div>
+              <div className="metric-cell-note">Offset via tracked credits</div>
+            </div>
+            <div className="metric-cell">
+              <div className="metric-cell-label">Alerts</div>
+              <div className={`metric-cell-value ${autoCreditWarnings > 0 ? 'danger' : 'positive'}`}>
+                {autoCreditWarnings}
+              </div>
+              <div className="metric-cell-note">
+                {autoCreditWarnings > 0 ? 'Auto-credit leaks' : 'All healthy'}
+              </div>
+            </div>
+          </div>
 
-            const multEntries = Object.entries(card.multipliers || {});
-            const baseRate = Number(card.multipliers?.other ?? 1);
-            const bonusEntries = multEntries
-              .filter(([cat, mult]) => cat !== 'other' && Number(mult) > baseRate)
-              .sort((a, b) => Number(b[1]) - Number(a[1]))
-              .slice(0, 5);
+          <div className="wallet-grid">
+            {cards.map((card) => {
+              const transferable = isTransferableCurrency(card.rewardCurrency, card.transferPartners);
+              const hasAutoLeak = transferable && card.redemptionMode === 'auto_statement_credit';
+              const matchedCatalog = catalog.find(
+                (cat) =>
+                  (card.catalogId && cat.catalogId === card.catalogId) ||
+                  String(cat.name || '').trim().toLowerCase() ===
+                    String(card.name || '').trim().toLowerCase()
+              );
+              const potentialCpp = Math.max(
+                Number(card.pointValueCents) || 0,
+                Number(matchedCatalog?.pointValueCents) || 1.8,
+                1.8
+              );
+              const estValue =
+                ((Number(card.pointsBalance) || 0) * (Number(card.pointValueCents) || 1)) / 100;
+              const annualCredits = creditsByCard.get(card.id) || 0;
+              const wb = card.welcomeBonus || {};
+              const wbSpent = Number(wb.spent ?? wb.currentSpend ?? 0);
+              const wbPct =
+                wb.active && wb.targetSpend > 0
+                  ? Math.min(100, Math.round((wbSpent / wb.targetSpend) * 100))
+                  : 0;
+              const selectId = `redeem-${card.id}`;
 
-            return (
-              <article key={card.id} className="credit-card-panel">
-                <div className="card-header-row">
-                  <div className="card-title-group">
-                    <MiniCardArt card={card} size="md" />
-                    <div style={{ minWidth: 0 }}>
-                      <h2 className="card-name">{card.name}</h2>
-                      <div className="card-issuer-tag">
-                        {card.issuer || 'Issuer'} · {card.network || 'Card'}
-                        {card.last4 ? ` · •••• ${card.last4}` : ''}
+              const multEntries = Object.entries(card.multipliers || {});
+              const baseRate = Number(card.multipliers?.other ?? 1);
+              const bonusEntries = multEntries
+                .filter(([cat, mult]) => cat !== 'other' && Number(mult) > baseRate)
+                .sort((a, b) => Number(b[1]) - Number(a[1]))
+                .slice(0, 5);
+
+              return (
+                <article key={card.id} className="credit-card-panel">
+                  <div className="card-header-row">
+                    <div className="card-title-group">
+                      <MiniCardArt card={card} size="md" />
+                      <div style={{ minWidth: 0 }}>
+                        <h2 className="card-name">{card.name}</h2>
+                        <div className="card-issuer-tag">
+                          {card.issuer || 'Issuer'} · {card.network || 'Card'}
+                          {card.last4 ? ` · •••• ${card.last4}` : ''}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <div className="row" style={{ gap: 2, flexWrap: 'nowrap', flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-icon"
-                      onClick={() => openEditModal(card)}
-                      aria-label={`Edit ${card.name}`}
-                    >
-                      <Pencil size={15} />
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-icon"
-                      onClick={() => onDeleteCard(card)}
-                      aria-label={`Delete ${card.name}`}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="multiplier-row">
-                  {bonusEntries.length > 0 ? (
-                    <>
-                      {bonusEntries.map(([cat, mult]) => (
-                        <span key={cat} className="mult-pill">
-                          {mult}x {categoryLabel(cat, categories)}
-                        </span>
-                      ))}
-                      <span className="small muted num">{baseRate}x everywhere else</span>
-                    </>
-                  ) : (
-                    <span className="mult-pill">{baseRate}x everywhere</span>
-                  )}
-                </div>
-
-                <div className="card-stats-grid">
-                  <div>
-                    <div className="metric-label">Balance</div>
-                    <div className="num" style={{ fontWeight: 600, fontSize: 15 }}>
-                      {formatNumber(card.pointsBalance)}
-                    </div>
-                    <div className="small muted num">~{formatCurrency(estValue, { decimals: 0 })}</div>
-                  </div>
-                  <div>
-                    <div className="metric-label">Point value</div>
-                    <div className="num" style={{ fontWeight: 600, fontSize: 15 }}>
-                      {(Number(card.pointValueCents) || 1).toFixed(1)}¢/pt
-                    </div>
-                    <div
-                      className="small muted"
-                      style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                    >
-                      {card.rewardCurrency}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="metric-label">Annual fee</div>
-                    <div className="num" style={{ fontWeight: 600, fontSize: 15 }}>
-                      {formatCurrency(card.annualFee, { decimals: 0 })}
-                    </div>
-                    <div className={`small num ${annualCredits >= card.annualFee && card.annualFee > 0 ? 'positive' : 'muted'}`}>
-                      {card.annualFee > 0
-                        ? annualCredits > 0
-                          ? `${formatCurrency(annualCredits, { decimals: 0 })} credits`
-                          : 'Track credits'
-                        : 'No fee'}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label htmlFor={selectId} className="field-label">
-                    Redemption mode
-                  </label>
-                  <select
-                    id={selectId}
-                    className="select"
-                    value={card.redemptionMode || 'undecided'}
-                    onChange={(e) => onUpdateRedemptionMode(card, e.target.value)}
-                  >
-                    {REDEMPTION_MODES.map((m) => (
-                      <option key={m.value} value={m.value}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {hasAutoLeak && (
-                  <div className="inline-notice" role="alert">
-                    <div className="inline-notice-row">
-                      <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-                      <div>
-                        {card.rewardCurrency} is set to auto statement credit (~1.0¢/pt). Turn off
-                        auto-redeem in your issuer portal to preserve{' '}
-                        <strong>{potentialCpp.toFixed(1)}¢/pt+</strong> with transfer partners.
-                      </div>
-                    </div>
-                    <div>
+                    <div className="row" style={{ gap: 2, flexWrap: 'nowrap', flexShrink: 0 }}>
                       <button
                         type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => onUpdateRedemptionMode(card, 'transfer_partners')}
+                        className="btn btn-ghost btn-icon"
+                        onClick={() => openEditModal(card)}
+                        aria-label={`Edit ${card.name}`}
                       >
-                        Switch to Transfer Partners
+                        <Pencil size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        onClick={() => onDeleteCard(card)}
+                        aria-label={`Delete ${card.name}`}
+                      >
+                        <Trash2 size={15} />
                       </button>
                     </div>
                   </div>
-                )}
 
-                {wb.active && wb.targetSpend > 0 && (
-                  <div>
-                    <div className="row-between small">
-                      <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>
-                        Welcome bonus progress
-                      </span>
-                      <span className="num" style={{ fontWeight: 500 }}>
-                        {formatCurrency(wbSpent, { decimals: 0 })} /{' '}
-                        {formatCurrency(wb.targetSpend, { decimals: 0 })} ({wbPct}%)
-                      </span>
+                  <div className="multiplier-row">
+                    {bonusEntries.length > 0 ? (
+                      <>
+                        {bonusEntries.map(([cat, mult]) => (
+                          <span key={cat} className="mult-pill">
+                            {mult}x {categoryLabel(cat, categories)}
+                          </span>
+                        ))}
+                        <span className="small muted num">{baseRate}x everywhere else</span>
+                      </>
+                    ) : (
+                      <span className="mult-pill">{baseRate}x everywhere</span>
+                    )}
+                  </div>
+
+                  <div className="card-stats-grid">
+                    <div>
+                      <div className="metric-label">Balance</div>
+                      <div className="num" style={{ fontWeight: 600, fontSize: 15 }}>
+                        {formatNumber(card.pointsBalance)}
+                      </div>
+                      <div className="small muted num">~{formatCurrency(estValue, { decimals: 0 })}</div>
                     </div>
-                    <div className="progress-track">
-                      <div className="progress-fill" style={{ width: `${wbPct}%` }} />
+                    <div>
+                      <div className="metric-label">Point value</div>
+                      <div className="num" style={{ fontWeight: 600, fontSize: 15 }}>
+                        {(Number(card.pointValueCents) || 1).toFixed(1)}¢/pt
+                      </div>
+                      <div
+                        className="small muted"
+                        style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                      >
+                        {card.rewardCurrency}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="metric-label">Annual fee</div>
+                      <div className="num" style={{ fontWeight: 600, fontSize: 15 }}>
+                        {formatCurrency(card.annualFee, { decimals: 0 })}
+                      </div>
+                      <div className={`small num ${annualCredits >= card.annualFee && card.annualFee > 0 ? 'positive' : 'muted'}`}>
+                        {card.annualFee > 0
+                          ? annualCredits > 0
+                            ? `${formatCurrency(annualCredits, { decimals: 0 })} credits`
+                            : 'Track credits'
+                          : 'No fee'}
+                      </div>
                     </div>
                   </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
+
+                  {transferable ? (
+                    <div className="field">
+                      <label htmlFor={selectId} className="field-label">
+                        Redemption mode
+                      </label>
+                      <select
+                        id={selectId}
+                        className="select"
+                        value={card.redemptionMode || 'undecided'}
+                        onChange={(e) => onUpdateRedemptionMode(card, e.target.value)}
+                      >
+                        {REDEMPTION_MODES.map((m) => (
+                          <option key={m.value} value={m.value}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="small muted" style={{ paddingTop: 2 }}>
+                      Cash Back · Fixed redemption value
+                    </div>
+                  )}
+
+                  {hasAutoLeak && (
+                    <div className="inline-notice" role="alert">
+                      <div className="inline-notice-row">
+                        <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                        <div>
+                          {card.rewardCurrency} is set to auto statement credit (~1.0¢/pt). Turn off
+                          auto-redeem in your issuer portal to preserve{' '}
+                          <strong>{potentialCpp.toFixed(1)}¢/pt+</strong> with transfer partners.
+                        </div>
+                      </div>
+                      <div>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => onUpdateRedemptionMode(card, 'transfer_partners')}
+                        >
+                          Switch to Transfer Partners
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {wb.active && wb.targetSpend > 0 && (
+                    <div>
+                      <div className="row-between small">
+                        <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>
+                          Welcome bonus progress
+                        </span>
+                        <span className="num" style={{ fontWeight: 500 }}>
+                          {formatCurrency(wbSpent, { decimals: 0 })} /{' '}
+                          {formatCurrency(wb.targetSpend, { decimals: 0 })} ({wbPct}%)
+                        </span>
+                      </div>
+                      <div className="progress-track">
+                        <div className="progress-fill" style={{ width: `${wbPct}%` }} />
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        </>
       )}
 
       <Modal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editingCardId ? 'Edit card' : 'Add card'}
-        subtitle="Pick from our US card library or customize your terms."
-        maxWidth={660}
+        title={editingCardId ? 'Edit card' : 'Add cards'}
+        subtitle={
+          editingCardId
+            ? 'Update balance, fee, redemption setting, or multipliers.'
+            : 'Quick-pick one or more cards, or enter a custom card.'
+        }
+        maxWidth={editingCardId || modalMode === 'custom' ? 600 : 720}
         footer={
-          <>
-            <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              form="card-form"
-              className="btn btn-primary"
-              disabled={saving || !form.name.trim()}
-            >
-              {saving ? 'Saving...' : editingCardId ? 'Save changes' : 'Add card'}
-            </button>
-          </>
+          modalMode === 'custom' || editingCardId ? (
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="card-form"
+                className="btn btn-primary"
+                disabled={saving || !form.name.trim()}
+              >
+                {saving ? 'Saving...' : editingCardId ? 'Save changes' : 'Add card'}
+              </button>
+            </>
+          ) : null
         }
       >
         <div className="stack">
-          <div className="row small secondary" style={{ gap: 8 }}>
-            <ShieldCheck size={15} style={{ color: 'var(--status-positive)', flexShrink: 0 }} aria-hidden="true" />
-            <span>Never enter a card number, CVV, or bank login. Last 4 digits are optional labels only.</span>
-          </div>
-
           {!editingCardId && (
-            <div className="stack-sm">
-              <label htmlFor={searchId} className="field-label">
-                Search card library ({catalog.length})
-              </label>
-              <div style={{ position: 'relative' }}>
-                <Search
-                  size={14}
-                  style={{
-                    position: 'absolute',
-                    left: 11,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    color: 'var(--text-muted)',
-                    pointerEvents: 'none',
-                  }}
-                  aria-hidden="true"
-                />
-                <input
-                  id={searchId}
-                  className="input"
-                  style={{ paddingLeft: 32 }}
-                  type="text"
-                  placeholder="Chase, Amex, Capital One, Citi, Bilt..."
-                  value={catalogSearch}
-                  onChange={(e) => setCatalogSearch(e.target.value)}
-                />
-              </div>
-              <div className="catalog-list">
-                {filteredCatalog.map((cat) => (
-                  <button
-                    key={cat.catalogId}
-                    type="button"
-                    className={`catalog-item ${selectedCatalogId === cat.catalogId ? 'selected' : ''}`}
-                    onClick={() => applyCatalogCard(cat)}
-                  >
-                    <div className="row" style={{ gap: 10, flexWrap: 'nowrap', minWidth: 0 }}>
-                      <MiniCardArt card={cat} size="sm" />
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 500, fontSize: 13.5 }}>{cat.name}</div>
-                        <div className="small muted">
-                          {cat.issuer} · {cat.rewardCurrency} · {cat.pointValueCents}¢/pt
-                        </div>
-                      </div>
-                    </div>
-                    <span className="num small muted" style={{ flexShrink: 0 }}>
-                      ${cat.annualFee}/yr
-                    </span>
-                  </button>
-                ))}
-              </div>
+            <div className="tab-bar" role="tablist" aria-label="Add card mode" style={{ alignSelf: 'flex-start' }}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modalMode === 'pick'}
+                className={`tab-btn ${modalMode === 'pick' ? 'active' : ''}`}
+                onClick={() => setModalMode('pick')}
+              >
+                Quick Pick
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modalMode === 'custom'}
+                className={`tab-btn ${modalMode === 'custom' ? 'active' : ''}`}
+                onClick={() => setModalMode('custom')}
+              >
+                Custom card
+              </button>
             </div>
           )}
 
-          <form id="card-form" className="stack" onSubmit={handleSubmit}>
-            <div className="form-grid-2">
-              <div className="field">
-                <label htmlFor="card-name-in" className="field-label">
-                  Card name *
-                </label>
-                <input
-                  id="card-name-in"
-                  className="input"
-                  required
-                  maxLength={100}
-                  value={form.name}
-                  onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-                  placeholder="e.g., Sapphire Preferred"
-                />
+          {!editingCardId && modalMode === 'pick' ? (
+            <CardPickerGrid
+              catalog={catalog}
+              categories={categories}
+              existingCards={cards}
+              onAddCardsBatch={handleBatchAdd}
+              compact
+            />
+          ) : (
+            <form id="card-form" className="stack" onSubmit={handleSubmit}>
+              <div className="row small secondary" style={{ gap: 8 }}>
+                <ShieldCheck size={15} style={{ color: 'var(--status-positive)', flexShrink: 0 }} aria-hidden="true" />
+                <span>Never enter a card number, CVV, or bank login. Last 4 digits are optional labels only.</span>
               </div>
-              <div className="field">
-                <label htmlFor="card-issuer-in" className="field-label">
-                  Issuer
-                </label>
-                <input
-                  id="card-issuer-in"
-                  className="input"
-                  maxLength={60}
-                  value={form.issuer}
-                  onChange={(e) => setForm((p) => ({ ...p, issuer: e.target.value }))}
-                  placeholder="e.g., Chase"
-                />
-              </div>
-            </div>
 
-            <div className="form-grid-3">
+              <div className="form-grid-2">
+                <div className="field">
+                  <label htmlFor="card-name-in" className="field-label">
+                    Card name *
+                  </label>
+                  <input
+                    id="card-name-in"
+                    className="input"
+                    required
+                    maxLength={100}
+                    value={form.name}
+                    onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+                    placeholder="e.g., Sapphire Preferred"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="card-issuer-in" className="field-label">
+                    Issuer
+                  </label>
+                  <input
+                    id="card-issuer-in"
+                    className="input"
+                    maxLength={60}
+                    value={form.issuer}
+                    onChange={(e) => setForm((p) => ({ ...p, issuer: e.target.value }))}
+                    placeholder="e.g., Chase"
+                  />
+                </div>
+              </div>
+
+              <div className="form-grid-3">
+                <div className="field">
+                  <label htmlFor="card-fee-in" className="field-label">
+                    Annual fee ($)
+                  </label>
+                  <input
+                    id="card-fee-in"
+                    className="input num"
+                    type="number"
+                    min="0"
+                    max="50000"
+                    value={form.annualFee}
+                    onChange={(e) => setForm((p) => ({ ...p, annualFee: e.target.value }))}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="card-bal-in" className="field-label">
+                    Points balance
+                  </label>
+                  <input
+                    id="card-bal-in"
+                    className="input num"
+                    type="number"
+                    min="0"
+                    value={form.pointsBalance}
+                    onChange={(e) => setForm((p) => ({ ...p, pointsBalance: e.target.value }))}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="card-last4-in" className="field-label">
+                    Last 4 (optional)
+                  </label>
+                  <input
+                    id="card-last4-in"
+                    className="input num"
+                    maxLength={4}
+                    inputMode="numeric"
+                    placeholder="1234"
+                    value={form.last4}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, last4: e.target.value.replace(/\D/g, '').slice(0, 4) }))
+                    }
+                  />
+                </div>
+              </div>
+
               <div className="field">
-                <label htmlFor="card-network-in" className="field-label">
-                  Network
+                <label htmlFor="card-redeem-in" className="field-label">
+                  Redemption mode
                 </label>
                 <select
-                  id="card-network-in"
+                  id="card-redeem-in"
                   className="select"
-                  value={form.network}
-                  onChange={(e) => setForm((p) => ({ ...p, network: e.target.value }))}
+                  value={form.redemptionMode}
+                  onChange={(e) => setForm((p) => ({ ...p, redemptionMode: e.target.value }))}
                 >
-                  <option value="Visa">Visa</option>
-                  <option value="Mastercard">Mastercard</option>
-                  <option value="Amex">Amex</option>
-                  <option value="Discover">Discover</option>
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="card-last4-in" className="field-label">
-                  Last 4 (optional)
-                </label>
-                <input
-                  id="card-last4-in"
-                  className="input num"
-                  maxLength={4}
-                  inputMode="numeric"
-                  placeholder="1234"
-                  value={form.last4}
-                  onChange={(e) =>
-                    setForm((p) => ({ ...p, last4: e.target.value.replace(/\D/g, '').slice(0, 4) }))
-                  }
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="card-fee-in" className="field-label">
-                  Annual fee ($)
-                </label>
-                <input
-                  id="card-fee-in"
-                  className="input num"
-                  type="number"
-                  min="0"
-                  max="50000"
-                  value={form.annualFee}
-                  onChange={(e) => setForm((p) => ({ ...p, annualFee: e.target.value }))}
-                />
-              </div>
-            </div>
-
-            <div className="form-grid-3">
-              <div className="field">
-                <label htmlFor="card-curr-in" className="field-label">
-                  Currency
-                </label>
-                <input
-                  id="card-curr-in"
-                  className="input"
-                  maxLength={60}
-                  value={form.rewardCurrency}
-                  onChange={(e) => setForm((p) => ({ ...p, rewardCurrency: e.target.value }))}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="card-cpp-in" className="field-label">
-                  Point value (¢/pt)
-                </label>
-                <input
-                  id="card-cpp-in"
-                  className="input num"
-                  type="number"
-                  min="0.1"
-                  max="20"
-                  step="0.1"
-                  value={form.pointValueCents}
-                  onChange={(e) => setForm((p) => ({ ...p, pointValueCents: e.target.value }))}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="card-bal-in" className="field-label">
-                  Points balance
-                </label>
-                <input
-                  id="card-bal-in"
-                  className="input num"
-                  type="number"
-                  min="0"
-                  value={form.pointsBalance}
-                  onChange={(e) => setForm((p) => ({ ...p, pointsBalance: e.target.value }))}
-                />
-              </div>
-            </div>
-
-            <div className="field">
-              <label htmlFor="card-redeem-in" className="field-label">
-                Redemption mode
-              </label>
-              <select
-                id="card-redeem-in"
-                className="select"
-                value={form.redemptionMode}
-                onChange={(e) => setForm((p) => ({ ...p, redemptionMode: e.target.value }))}
-              >
-                {REDEMPTION_MODES.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="stack-sm">
-              <span className="field-label">Earn multipliers</span>
-              <div className="row" style={{ gap: 6 }}>
-                {Object.entries(form.multipliers).map(([cat, mult]) => (
-                  <span
-                    key={cat}
-                    className="mult-pill"
-                    style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}
-                  >
-                    {mult}x {categoryLabel(cat, categories)}
-                    <button
-                      type="button"
-                      onClick={() => removeMultiplier(cat)}
-                      style={{ border: 'none', background: 'none', cursor: 'pointer', padding: 0, color: 'var(--text-muted)' }}
-                      aria-label={`Remove ${cat} multiplier`}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-              <div className="row">
-                <select
-                  className="select"
-                  style={{ maxWidth: 190 }}
-                  value={multCat}
-                  onChange={(e) => setMultCat(e.target.value)}
-                  aria-label="Multiplier category"
-                >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
+                  {REDEMPTION_MODES.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
                     </option>
                   ))}
                 </select>
-                <input
-                  className="input num"
-                  style={{ maxWidth: 88 }}
-                  type="number"
-                  min="0.5"
-                  max="20"
-                  step="0.5"
-                  value={multRate}
-                  onChange={(e) => setMultRate(e.target.value)}
-                  aria-label="Multiplier rate"
-                />
-                <button type="button" className="btn btn-secondary btn-sm" onClick={addMultiplier}>
-                  Add rate
-                </button>
               </div>
-            </div>
 
-            <label
-              className={`toggle-pill ${form.welcomeBonusActive ? 'active' : ''}`}
-              style={{ alignSelf: 'flex-start' }}
-            >
-              <input
-                type="checkbox"
-                checked={form.welcomeBonusActive}
-                onChange={(e) => setForm((p) => ({ ...p, welcomeBonusActive: e.target.checked }))}
-              />
-              <span>Track active welcome bonus spend</span>
-            </label>
+              <details className="advanced-details">
+                <summary>
+                  <ChevronRight size={14} aria-hidden="true" />
+                  <span>Advanced terms &amp; multipliers</span>
+                </summary>
+                <div className="advanced-details-body stack">
+                  <div className="form-grid-3">
+                    <div className="field">
+                      <label htmlFor="card-network-in" className="field-label">
+                        Network
+                      </label>
+                      <select
+                        id="card-network-in"
+                        className="select"
+                        value={form.network}
+                        onChange={(e) => setForm((p) => ({ ...p, network: e.target.value }))}
+                      >
+                        <option value="Visa">Visa</option>
+                        <option value="Mastercard">Mastercard</option>
+                        <option value="Amex">Amex</option>
+                        <option value="Discover">Discover</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="card-curr-in" className="field-label">
+                        Reward currency
+                      </label>
+                      <input
+                        id="card-curr-in"
+                        className="input"
+                        maxLength={60}
+                        value={form.rewardCurrency}
+                        onChange={(e) => setForm((p) => ({ ...p, rewardCurrency: e.target.value }))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="card-cpp-in" className="field-label">
+                        Point value (¢/pt)
+                      </label>
+                      <input
+                        id="card-cpp-in"
+                        className="input num"
+                        type="number"
+                        min="0.1"
+                        max="20"
+                        step="0.1"
+                        value={form.pointValueCents}
+                        onChange={(e) => setForm((p) => ({ ...p, pointValueCents: e.target.value }))}
+                      />
+                    </div>
+                  </div>
 
-            {form.welcomeBonusActive && (
-              <div className="form-grid-3">
-                <div className="field">
-                  <label htmlFor="wb-target" className="field-label">
-                    Target spend ($)
+                  <div className="stack-sm">
+                    <span className="field-label">Earn multipliers</span>
+                    <div className="row" style={{ gap: 6 }}>
+                      {Object.entries(form.multipliers).map(([cat, mult]) => (
+                        <span
+                          key={cat}
+                          className="mult-pill"
+                          style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}
+                        >
+                          {mult}x {categoryLabel(cat, categories)}
+                          <button
+                            type="button"
+                            onClick={() => removeMultiplier(cat)}
+                            style={{ border: 'none', background: 'none', cursor: 'pointer', padding: 0, color: 'var(--text-muted)' }}
+                            aria-label={`Remove ${cat} multiplier`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                    <div className="row">
+                      <select
+                        className="select"
+                        style={{ maxWidth: 190 }}
+                        value={multCat}
+                        onChange={(e) => setMultCat(e.target.value)}
+                        aria-label="Multiplier category"
+                      >
+                        {categories.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        className="input num"
+                        style={{ maxWidth: 88 }}
+                        type="number"
+                        min="0.5"
+                        max="20"
+                        step="0.5"
+                        value={multRate}
+                        onChange={(e) => setMultRate(e.target.value)}
+                        aria-label="Multiplier rate"
+                      />
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={addMultiplier}>
+                        Add rate
+                      </button>
+                    </div>
+                  </div>
+
+                  <label
+                    className={`toggle-pill ${form.welcomeBonusActive ? 'active' : ''}`}
+                    style={{ alignSelf: 'flex-start' }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={form.welcomeBonusActive}
+                      onChange={(e) => setForm((p) => ({ ...p, welcomeBonusActive: e.target.checked }))}
+                    />
+                    <span>Track active welcome bonus spend</span>
                   </label>
-                  <input
-                    id="wb-target"
-                    className="input num"
-                    type="number"
-                    min="0"
-                    value={form.welcomeBonusTargetSpend}
-                    onChange={(e) => setForm((p) => ({ ...p, welcomeBonusTargetSpend: e.target.value }))}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="wb-curr" className="field-label">
-                    Current spend ($)
-                  </label>
-                  <input
-                    id="wb-curr"
-                    className="input num"
-                    type="number"
-                    min="0"
-                    value={form.welcomeBonusCurrentSpend}
-                    onChange={(e) => setForm((p) => ({ ...p, welcomeBonusCurrentSpend: e.target.value }))}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="wb-val" className="field-label">
-                    Bonus value ($)
-                  </label>
-                  <input
-                    id="wb-val"
-                    className="input num"
-                    type="number"
-                    min="0"
-                    value={form.welcomeBonusRewardValue}
-                    onChange={(e) => setForm((p) => ({ ...p, welcomeBonusRewardValue: e.target.value }))}
-                  />
-                </div>
-              </div>
-            )}
 
-            {!editingCardId && form.builtInCredits.length > 0 && (
-              <label className="toggle-pill active" style={{ alignSelf: 'flex-start' }}>
-                <input
-                  type="checkbox"
-                  checked={form.seedBuiltInCredits}
-                  onChange={(e) => setForm((p) => ({ ...p, seedBuiltInCredits: e.target.checked }))}
-                />
-                <span>Include {form.builtInCredits.length} built-in statement credits</span>
-              </label>
-            )}
+                  {form.welcomeBonusActive && (
+                    <div className="form-grid-3">
+                      <div className="field">
+                        <label htmlFor="wb-target" className="field-label">
+                          Target spend ($)
+                        </label>
+                        <input
+                          id="wb-target"
+                          className="input num"
+                          type="number"
+                          min="0"
+                          value={form.welcomeBonusTargetSpend}
+                          onChange={(e) => setForm((p) => ({ ...p, welcomeBonusTargetSpend: e.target.value }))}
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="wb-curr" className="field-label">
+                          Current spend ($)
+                        </label>
+                        <input
+                          id="wb-curr"
+                          className="input num"
+                          type="number"
+                          min="0"
+                          value={form.welcomeBonusCurrentSpend}
+                          onChange={(e) => setForm((p) => ({ ...p, welcomeBonusCurrentSpend: e.target.value }))}
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="wb-val" className="field-label">
+                          Bonus value ($)
+                        </label>
+                        <input
+                          id="wb-val"
+                          className="input num"
+                          type="number"
+                          min="0"
+                          value={form.welcomeBonusRewardValue}
+                          onChange={(e) => setForm((p) => ({ ...p, welcomeBonusRewardValue: e.target.value }))}
+                        />
+                      </div>
+                    </div>
+                  )}
 
-            <div className="field">
-              <label htmlFor="card-notes-in" className="field-label">
-                Notes
-              </label>
-              <input
-                id="card-notes-in"
-                className="input"
-                maxLength={500}
-                value={form.notes}
-                onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
-                placeholder="Optional reminder, e.g. check renewal fee next spring"
-              />
-            </div>
-          </form>
+                  <div className="field">
+                    <label htmlFor="card-notes-in" className="field-label">
+                      Notes
+                    </label>
+                    <input
+                      id="card-notes-in"
+                      className="input"
+                      maxLength={500}
+                      value={form.notes}
+                      onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
+                      placeholder="Optional reminder, e.g. check renewal fee next spring"
+                    />
+                  </div>
+                </div>
+              </details>
+            </form>
+          )}
         </div>
       </Modal>
     </div>
