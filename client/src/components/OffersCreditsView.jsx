@@ -1,9 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  ClipboardPaste,
+  ExternalLink,
   Plus,
+  RefreshCw,
   RotateCcw,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   Modal,
@@ -13,6 +17,40 @@ import {
   formatCurrency,
   formatShortDate,
 } from './Modal.jsx';
+
+const OFFER_PORTALS = [
+  {
+    match: 'chase',
+    label: 'Chase Offers',
+    url: 'https://www.chase.com',
+  },
+  {
+    match: 'american express',
+    alias: 'amex',
+    label: 'Amex Offers',
+    url: 'https://global.americanexpress.com/offers/eligible',
+  },
+  {
+    match: 'capital one',
+    label: 'Capital One Offers',
+    url: 'https://www.capitalone.com',
+  },
+  {
+    match: 'citi',
+    label: 'Citi Merchant Offers',
+    url: 'https://www.citi.com',
+  },
+  {
+    match: 'wells fargo',
+    label: 'My Wells Fargo Deals',
+    url: 'https://www.wellsfargo.com',
+  },
+  {
+    match: 'bank of america',
+    label: 'BankAmeriDeals',
+    url: 'https://www.bankofamerica.com',
+  },
+];
 
 function buildEmptyOffer(cards, kind = 'recurring_credit') {
   const defaultCard = cards[0] || {};
@@ -39,18 +77,47 @@ function formatCadenceShort(cadence) {
   return '';
 }
 
+function formatOfferBadge(offer) {
+  if (offer.rewardType === 'percent_back') {
+    return `${offer.rewardAmount}% back`;
+  }
+  if (offer.rewardType === 'bonus_points') {
+    return `+${Number(offer.rewardAmount).toLocaleString()} pts`;
+  }
+  const amt = formatCurrency(offer.rewardAmount, { decimals: 0 });
+  const suffix = formatCadenceShort(offer.cadence);
+  return suffix ? `${amt} ${suffix}` : `${amt} back`;
+}
+
 export default function OffersCreditsView({
   cards,
   offers,
   categories,
+  catalog = [],
+  parseBankOffersText,
   onSaveOffer,
+  onAddOffersBatch,
   onToggleOfferStatus,
   onDeleteOffer,
 }) {
+  const pasteOffersId = useId();
+  const pasteCardId = useId();
+
   const [activeTab, setActiveTab] = useState('recurring_credit');
   const [modalOpen, setModalOpen] = useState(false);
+  const [pasteModalOpen, setPasteModalOpen] = useState(false);
   const [form, setForm] = useState(() => buildEmptyOffer(cards, 'recurring_credit'));
   const [saving, setSaving] = useState(false);
+
+  const [pasteText, setPasteText] = useState('');
+  const [pasteCardChoice, setPasteCardChoice] = useState(cards[0]?.id || '');
+  const [excludedKeys, setExcludedKeys] = useState(() => new Set());
+  const [importingOffers, setImportingOffers] = useState(false);
+  const [syncingCredits, setSyncingCredits] = useState(false);
+
+  const activePasteCardId = cards.some((c) => c.id === pasteCardChoice)
+    ? pasteCardChoice
+    : cards[0]?.id || '';
 
   const recurring = useMemo(
     () => offers.filter((o) => o.kind === 'recurring_credit'),
@@ -62,6 +129,66 @@ export default function OffersCreditsView({
   );
 
   const items = activeTab === 'recurring_credit' ? recurring : merchantOffers;
+
+  const issuerPortals = useMemo(() => {
+    const hay = cards.map((c) => `${c.issuer || ''} ${c.name || ''}`.toLowerCase()).join(' | ');
+    return OFFER_PORTALS.filter(
+      (p) => hay.includes(p.match) || (p.alias && hay.includes(p.alias))
+    );
+  }, [cards]);
+
+  // Detect any catalog built-in credits missing from the user's tracked offers
+  const missingBuiltInCredits = useMemo(() => {
+    if (!catalog.length || !cards.length) return [];
+    const existing = new Set(
+      offers
+        .filter((o) => o.kind === 'recurring_credit' && o.status !== 'expired')
+        .map((o) => `${o.cardId}::${String(o.title || '').trim().toLowerCase()}`)
+    );
+    const yearEnd = `${new Date().getFullYear()}-12-31`;
+    const missing = [];
+    for (const card of cards) {
+      const catMatch = catalog.find(
+        (cat) =>
+          (card.catalogId && cat.catalogId === card.catalogId) ||
+          String(cat.name || '').trim().toLowerCase() === String(card.name || '').trim().toLowerCase()
+      );
+      if (!catMatch?.builtInCredits?.length) continue;
+      for (const credit of catMatch.builtInCredits) {
+        const key = `${card.id}::${String(credit.title || '').trim().toLowerCase()}`;
+        if (existing.has(key)) continue;
+        missing.push({
+          cardId: card.id,
+          cardName: card.name,
+          kind: 'recurring_credit',
+          title: credit.title,
+          merchant: credit.merchant || '',
+          category: credit.category || 'other',
+          rewardType: 'flat_credit',
+          rewardAmount: Number(credit.rewardAmount) || 0,
+          minSpend: 0,
+          maxReward: Number(credit.rewardAmount) || 0,
+          cadence: credit.cadence || 'monthly',
+          expiresAt: credit.expiresAt || yearEnd,
+        });
+      }
+    }
+    return missing;
+  }, [cards, offers, catalog]);
+
+  const parsedOfferDrafts = useMemo(() => {
+    if (!pasteText.trim() || !parseBankOffersText) return [];
+    try {
+      return parseBankOffersText(pasteText).slice(0, 80);
+    } catch {
+      return [];
+    }
+  }, [pasteText, parseBankOffersText]);
+
+  const previewOffers = useMemo(
+    () => parsedOfferDrafts.filter((o) => !excludedKeys.has(`${o.merchant}::${o.title}`)),
+    [parsedOfferDrafts, excludedKeys]
+  );
 
   const activeCreditsValue = recurring
     .filter((o) => o.status === 'active' && o.rewardType === 'flat_credit')
@@ -111,16 +238,37 @@ export default function OffersCreditsView({
     }
   };
 
-  const renderValue = (offer) => {
-    if (offer.rewardType === 'percent_back') {
-      return `${offer.rewardAmount}% back`;
+  const handleImportOffers = async () => {
+    if (!previewOffers.length || !activePasteCardId || !onAddOffersBatch) return;
+    setImportingOffers(true);
+    try {
+      const card = cards.find((c) => c.id === activePasteCardId);
+      const payloads = previewOffers.map((o) => ({
+        ...o,
+        cardId: activePasteCardId,
+        cardName: clampStr(card?.name || 'Card', 100),
+        kind: 'merchant_offer',
+      }));
+      const ok = await onAddOffersBatch(payloads);
+      if (ok) {
+        setPasteText('');
+        setExcludedKeys(new Set());
+        setPasteModalOpen(false);
+        setActiveTab('merchant_offer');
+      }
+    } finally {
+      setImportingOffers(false);
     }
-    if (offer.rewardType === 'bonus_points') {
-      return `+${Number(offer.rewardAmount).toLocaleString()} pts`;
+  };
+
+  const handleSyncMissingCredits = async () => {
+    if (!missingBuiltInCredits.length || !onAddOffersBatch) return;
+    setSyncingCredits(true);
+    try {
+      await onAddOffersBatch(missingBuiltInCredits);
+    } finally {
+      setSyncingCredits(false);
     }
-    const amt = formatCurrency(offer.rewardAmount, { decimals: 0 });
-    const suffix = formatCadenceShort(offer.cadence);
-    return suffix ? `${amt} ${suffix}` : `${amt} back`;
   };
 
   return (
@@ -129,13 +277,29 @@ export default function OffersCreditsView({
         <div>
           <h1 className="page-title">Perks</h1>
           <p className="page-subtitle">
-            Track recurring statement credits and merchant offers before they expire.
+            Track built-in statement credits and paste targeted card offers before they expire.
           </p>
         </div>
-        <button type="button" className="btn btn-primary" onClick={openAddModal}>
-          <Plus size={15} aria-hidden="true" />
-          <span>Add perk</span>
-        </button>
+        <div className="row">
+          {parseBankOffersText && onAddOffersBatch && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={!cards.length}
+              onClick={() => {
+                setExcludedKeys(new Set());
+                setPasteModalOpen(true);
+              }}
+            >
+              <ClipboardPaste size={15} aria-hidden="true" />
+              <span>Import offers</span>
+            </button>
+          )}
+          <button type="button" className="btn btn-primary" onClick={openAddModal}>
+            <Plus size={15} aria-hidden="true" />
+            <span>Add perk</span>
+          </button>
+        </div>
       </div>
 
       <div className="metric-strip metric-strip-3">
@@ -159,6 +323,59 @@ export default function OffersCreditsView({
           <div className="metric-cell-note">Within 14 days</div>
         </div>
       </div>
+
+      {missingBuiltInCredits.length > 0 && onAddOffersBatch && (
+        <div className="subtle-next-step">
+          <span className="small secondary">
+            Found <strong>{missingBuiltInCredits.length}</strong> built-in{' '}
+            {missingBuiltInCredits.length === 1 ? 'credit' : 'credits'} for your cards not tracked
+            yet.
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={syncingCredits}
+            onClick={handleSyncMissingCredits}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>
+              {syncingCredits
+                ? 'Syncing...'
+                : `Sync ${missingBuiltInCredits.length} built-in ${missingBuiltInCredits.length === 1 ? 'credit' : 'credits'}`}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {issuerPortals.length > 0 && (
+        <div className="issuer-links-bar">
+          <span className="small muted">Check your targeted coupons:</span>
+          <div className="row" style={{ gap: 8 }}>
+            {issuerPortals.map((portal) => (
+              <a
+                key={portal.label}
+                href={portal.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="chip-btn"
+                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+              >
+                <span>{portal.label}</span>
+                <ExternalLink size={11} aria-hidden="true" />
+              </a>
+            ))}
+            {parseBankOffersText && onAddOffersBatch && (
+              <button
+                type="button"
+                className="btn-link small"
+                onClick={() => setPasteModalOpen(true)}
+              >
+                Paste copied offers
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="row-between">
         <div className="tab-bar" role="tablist" aria-label="Perk categories">
@@ -187,7 +404,9 @@ export default function OffersCreditsView({
         <div className="empty-state">
           <h3>{activeTab === 'recurring_credit' ? 'No credits yet' : 'No offers yet'}</h3>
           <p className="small">
-            Add perks manually or include built-in credits when adding a card.
+            {activeTab === 'recurring_credit'
+              ? 'Built-in credits are added automatically when you pick cards.'
+              : 'Copy targeted offers from Chase or Amex and click Import offers to factor them into card picks.'}
           </p>
         </div>
       ) : (
@@ -213,7 +432,7 @@ export default function OffersCreditsView({
                     <div className="small muted">{offer.cardName || 'Card'}</div>
                     <h3 className="offer-title" style={{ marginTop: 2 }}>{offer.title}</h3>
                   </div>
-                  <span className="offer-value">{renderValue(offer)}</span>
+                  <span className="offer-value">{formatOfferBadge(offer)}</span>
                 </div>
 
                 <div className="row" style={{ gap: 8 }}>
@@ -263,6 +482,122 @@ export default function OffersCreditsView({
         </div>
       )}
 
+      {/* Paste Offers Modal */}
+      <Modal
+        isOpen={pasteModalOpen}
+        onClose={() => setPasteModalOpen(false)}
+        title="Import offers from Chase or Amex"
+        subtitle="Open your card's Offers tab, copy the text, and paste below. Everything is parsed locally."
+        maxWidth={580}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setPasteModalOpen(false)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!previewOffers.length || !activePasteCardId || importingOffers}
+              onClick={handleImportOffers}
+            >
+              {importingOffers
+                ? 'Importing...'
+                : `Import ${previewOffers.length} ${previewOffers.length === 1 ? 'offer' : 'offers'}`}
+            </button>
+          </>
+        }
+      >
+        <div className="stack">
+          <div className="field">
+            <label htmlFor={pasteCardId} className="field-label">
+              Attach offers to card
+            </label>
+            <select
+              id={pasteCardId}
+              className="select"
+              value={activePasteCardId}
+              onChange={(e) => setPasteCardChoice(e.target.value)}
+            >
+              {cards.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor={pasteOffersId} className="field-label">
+              Paste copied offers (or quick lines)
+            </label>
+            <textarea
+              id={pasteOffersId}
+              className="textarea"
+              style={{ fontSize: 13, minHeight: 120 }}
+              value={pasteText}
+              onChange={(e) => {
+                setPasteText(e.target.value);
+                setExcludedKeys(new Set());
+              }}
+              placeholder={'Example:\nStarbucks - 10% back up to $5, expires 01/31/2027\nWhole Foods Market\nSpend $75 or more, get $15 back\n14 days left'}
+            />
+          </div>
+
+          {pasteText.trim() && (
+            <div className="stack-sm">
+              <div
+                role="status"
+                className={`small ${previewOffers.length > 0 ? 'positive' : 'danger'}`}
+                style={{ fontWeight: 500 }}
+              >
+                {previewOffers.length > 0
+                  ? `Detected ${previewOffers.length} ${previewOffers.length === 1 ? 'offer' : 'offers'}.`
+                  : 'No offers recognized yet — include a merchant name and % back or $ back amount.'}
+              </div>
+
+              {previewOffers.length > 0 && (
+                <div className="import-preview-list" aria-label="Detected offers preview">
+                  {previewOffers.map((off) => {
+                    const key = `${off.merchant}::${off.title}`;
+                    return (
+                      <div key={key} className="import-preview-row">
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div className="import-preview-title">{off.merchant}</div>
+                          <div className="small muted num">
+                            {categoryLabel(off.category, categories)}
+                            {off.minSpend > 0 ? ` · Min $${off.minSpend}` : ''}
+                            {off.expiresAt ? ` · Exp ${formatShortDate(off.expiresAt)}` : ''}
+                          </div>
+                        </div>
+                        <div className="row" style={{ gap: 6, flexWrap: 'nowrap', flexShrink: 0 }}>
+                          <span className="badge badge-positive num">{formatOfferBadge(off)}</span>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon"
+                            style={{ width: 26, height: 26 }}
+                            aria-label={`Exclude ${off.merchant}`}
+                            onClick={() =>
+                              setExcludedKeys((prev) => {
+                                const next = new Set(prev);
+                                next.add(key);
+                                return next;
+                              })
+                            }
+                          >
+                            <X size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Manual Add Perk Modal */}
       <Modal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}

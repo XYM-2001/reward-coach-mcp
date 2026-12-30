@@ -377,7 +377,7 @@ export default function QuickAskCoach({
           <div className="row" style={{ gap: 8 }}>
             <Upload size={14} style={{ color: 'var(--brand-primary)', flexShrink: 0 }} aria-hidden="true" />
             <span className="small secondary">
-              Import a bank CSV to spot missed rewards and recurring leaks.
+              Paste from your bank, drop a PDF statement, or import CSV to spot missed rewards.
             </span>
           </div>
           <div className="row" style={{ gap: 6 }}>
@@ -386,7 +386,7 @@ export default function QuickAskCoach({
               className="btn btn-secondary btn-sm"
               onClick={() => onNavigate('audit-csv')}
             >
-              Import CSV
+              Import purchases
             </button>
             <button
               type="button"

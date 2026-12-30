@@ -9,6 +9,8 @@ import {
   buildCoachingPlan,
   inferCategory,
   parseBankCsv,
+  parseBankOffersText,
+  parseSmartTransactions,
   recommendCard,
 } from '../src/shared/rewardsEngine.js';
 
@@ -652,5 +654,158 @@ describe('E2E regression checks', () => {
       precomputedAudit: precomputed,
     });
     assert.deepEqual(reusedPlan, freshPlan);
+  });
+
+  it('tracks updated 2026 Amex Blue Cash Preferred $10/mo Disney credit', () => {
+    const bcp = CARD_CATALOG.find((c) => c.catalogId === 'amex-blue-cash-preferred');
+    assert.ok(bcp);
+    const disney = bcp.builtInCredits.find((cr) => /disney/i.test(cr.title));
+    assert.ok(disney);
+    assert.equal(disney.rewardAmount, 10);
+    assert.equal(disney.cadence, 'monthly');
+  });
+
+  it('parses OFX/QFX, tab tables, PDF statement lines, multi-line bank paste, and quick text', () => {
+    const fixedNow = new Date('2026-12-30T12:00:00Z');
+
+    // 1. OFX / QFX
+    const ofx = `
+      <OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST>
+      <STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261228120000<TRNAMT>-84.12<FITID>A1<NAME>TRADER JOE'S #142</STMTTRN>
+      <STMTTRN><TRNTYPE>PAYMENT<DTPOSTED>20261227120000<TRNAMT>500.00<FITID>A2<NAME>PAYMENT THANK YOU</STMTTRN>
+      </BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>
+    `;
+    const ofxRes = parseSmartTransactions(ofx, { now: fixedNow });
+    assert.equal(ofxRes.format, 'ofx');
+    assert.equal(ofxRes.rows.length, 1);
+    assert.equal(ofxRes.rows[0].date, '2026-12-28');
+    assert.equal(ofxRes.rows[0].amount, 84.12);
+    assert.equal(ofxRes.rows[0].category, 'groceries');
+
+    // 2. Tab-separated table paste
+    const tabPaste = [
+      '12/28/2026\tSweetgreen\tDining\t$18.50',
+      '12/27/2026\tWhole Foods Market\tGroceries\t$92.10',
+      '12/26/2026\tAutomatic Payment - Thank You\tPayment\t-$400.00',
+    ].join('\n');
+    const tabRes = parseSmartTransactions(tabPaste, { now: fixedNow });
+    assert.equal(tabRes.format, 'table');
+    assert.equal(tabRes.rows.length, 2);
+    assert.equal(tabRes.rows[0].merchant, 'Sweetgreen');
+
+    // 3. PDF statement lines with header year
+    const pdfLines = [
+      'Statement Date: 12/31/2026',
+      'Previous Balance $1,200.00',
+      '12/18 12/19 DELTA AIR LINES 420.50',
+      '12/20 12/21 SHELL OIL 54.00',
+      '12/22 PAYMENT THANK YOU -500.00',
+      'New Balance $974.50',
+    ].join('\n');
+    const stmtRes = parseSmartTransactions(pdfLines, { now: fixedNow });
+    assert.equal(stmtRes.format, 'statement');
+    assert.equal(stmtRes.rows.length, 2);
+    assert.equal(stmtRes.rows[0].date, '2026-12-18');
+    assert.equal(stmtRes.rows[0].amount, 420.5);
+    assert.equal(stmtRes.rows[0].category, 'flights');
+    assert.equal(stmtRes.rows[1].category, 'gas');
+
+    // 4. Multi-line bank webpage paste
+    const webPaste = [
+      'Dec 28, 2026',
+      'Whole Foods Market',
+      'Pending',
+      '$114.20',
+      'Dec 27, 2026',
+      'Payment - Thank You',
+      '+$300.00',
+      'Dec 26, 2026',
+      'Uber Trip',
+      '$24.75',
+    ].join('\n');
+    const webRes = parseSmartTransactions(webPaste, { now: fixedNow });
+    assert.equal(webRes.format, 'statement');
+    assert.equal(webRes.rows.length, 2);
+    assert.equal(webRes.rows[0].merchant, 'Whole Foods Market');
+    assert.equal(webRes.rows[0].amount, 114.2);
+    assert.equal(webRes.rows[1].merchant, 'Uber Trip');
+
+    // 5. Quick plain-text list
+    const quickRes = parseSmartTransactions('Whole Foods $92, Sweetgreen $18.50, Shell Gas 48', { now: fixedNow });
+    assert.equal(quickRes.format, 'quick');
+    assert.equal(quickRes.rows.length, 3);
+    assert.equal(quickRes.rows[0].date, '2026-12-30');
+    assert.equal(quickRes.rows[1].category, 'dining');
+    assert.equal(quickRes.rows[2].amount, 48);
+  });
+
+  it('parses copied Amex Offers, Chase Offers, and quick coupon lines', () => {
+    const fixedNow = new Date('2026-12-30T12:00:00Z');
+    const pasted = [
+      'All Offers',
+      'Whole Foods Market',
+      'Spend $75 or more, get $15 back',
+      'Expires 01/31/27',
+      'Add to Card',
+      'Starbucks',
+      'Earn 10% cash back, up to $5',
+      '14 days left',
+      'Activate',
+      'Shake Shack $10 back on $40+',
+      'Delta Air Lines - Spend $300 or more, get 6,000 bonus points',
+    ].join('\n');
+
+    const offers = parseBankOffersText(pasted, { now: fixedNow });
+    assert.equal(offers.length, 4);
+
+    const wf = offers.find((o) => o.merchant === 'Whole Foods Market');
+    assert.ok(wf);
+    assert.equal(wf.rewardType, 'flat_credit');
+    assert.equal(wf.rewardAmount, 15);
+    assert.equal(wf.minSpend, 75);
+    assert.equal(wf.expiresAt, '2027-01-31');
+
+    const sb = offers.find((o) => o.merchant === 'Starbucks');
+    assert.ok(sb);
+    assert.equal(sb.rewardType, 'percent_back');
+    assert.equal(sb.rewardAmount, 10);
+    assert.equal(sb.maxReward, 5);
+    assert.equal(sb.expiresAt, '2027-01-13');
+
+    const ss = offers.find((o) => o.merchant === 'Shake Shack');
+    assert.ok(ss);
+    assert.equal(ss.rewardAmount, 10);
+    assert.equal(ss.minSpend, 40);
+
+    const dl = offers.find((o) => o.merchant === 'Delta Air Lines');
+    assert.ok(dl);
+    assert.equal(dl.rewardType, 'bonus_points');
+    assert.equal(dl.rewardAmount, 6000);
+    assert.equal(dl.minSpend, 300);
+  });
+
+  it('extracts text lines from a valid PDF buffer via unpdf without external workers', async () => {
+    const { extractTextFromPdfFile } = await import('../client/src/lib/pdfStatementParser.js');
+    // Minimal single-page valid PDF containing "12/28/2026 TRADER JOES 84.12"
+    const stream = 'BT /F1 12 Tf 50 700 Td (12/28/2026 TRADER JOES 84.12) Tj ET';
+    const pdfStr = [
+      '%PDF-1.4',
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+      '3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /MediaBox [0 0 612 792] /Contents 5 0 R >> endobj',
+      '4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj',
+      `5 0 obj << /Length ${stream.length} >> stream\n${stream}\nendstream endobj`,
+      'trailer << /Root 1 0 R >>',
+      '%%EOF',
+    ].join('\n');
+    const bytes = new TextEncoder().encode(pdfStr);
+    const fakeFile = { arrayBuffer: async () => bytes.buffer.slice(0) };
+
+    const text = await extractTextFromPdfFile(fakeFile);
+    assert.match(text, /TRADER JOES/);
+    const parsed = parseSmartTransactions(text);
+    assert.equal(parsed.rows.length, 1);
+    assert.equal(parsed.rows[0].amount, 84.12);
+    assert.equal(parsed.rows[0].date, '2026-12-28');
   });
 });

@@ -24,6 +24,8 @@ import {
   buildCoachingPlan,
   answerQuickQuestion,
   parseBankCsv,
+  parseSmartTransactions,
+  parseBankOffersText,
 } from '../../src/shared/rewardsEngine.js';
 import {
   OperationType,
@@ -695,6 +697,80 @@ export default function App() {
     [ensureAuthenticated, showToast, reportFirestoreError]
   );
 
+  const handleAddOffersBatch = useCallback(
+    async (offerPayloads = []) => {
+      const authed = await ensureAuthenticated();
+      if (!authed || !offerPayloads.length) return false;
+
+      const existingKeys = new Set(
+        offers
+          .filter((o) => o.status !== 'expired')
+          .map((o) => `${o.cardId || ''}::${String(o.title || '').trim().toLowerCase()}`)
+      );
+
+      const unique = [];
+      for (const raw of offerPayloads) {
+        const cardId = clampStr(raw.cardId || '', 100);
+        const title = clampStr(raw.title || 'Offer', 140);
+        const key = `${cardId}::${title.toLowerCase()}`;
+        if (!cardId || !title || existingKeys.has(key)) continue;
+        existingKeys.add(key);
+        const rewardAmount = Math.min(100000, Math.max(0, Number(raw.rewardAmount) || 0));
+        const maxReward = Math.min(100000, Math.max(0, Number(raw.maxReward) || (raw.rewardType === 'flat_credit' ? rewardAmount : 0)));
+        unique.push({
+          ownerId: authed.uid,
+          cardId,
+          cardName: clampStr(raw.cardName || 'Card', 100),
+          kind: raw.kind === 'recurring_credit' ? 'recurring_credit' : 'merchant_offer',
+          title,
+          merchant: clampStr(raw.merchant || '', 120),
+          category: clampStr(raw.category || 'other', 50),
+          rewardType: ['flat_credit', 'percent_back', 'bonus_points'].includes(raw.rewardType)
+            ? raw.rewardType
+            : 'flat_credit',
+          rewardAmount,
+          minSpend: Math.min(1000000, Math.max(0, Number(raw.minSpend) || 0)),
+          maxReward,
+          usedAmount: 0,
+          cadence: ['once', 'monthly', 'quarterly', 'semiannual', 'annual'].includes(raw.cadence)
+            ? raw.cadence
+            : 'once',
+          expiresAt: clampStr(raw.expiresAt || '', 25),
+          status: 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (!unique.length) {
+        showToast('Those offers are already tracked.');
+        return true;
+      }
+
+      try {
+        const chunkSize = 400;
+        for (let i = 0; i < unique.length; i += chunkSize) {
+          const batch = writeBatch(db);
+          unique.slice(i, i + chunkSize).forEach((payload) => {
+            batch.set(doc(collection(db, 'offers')), payload);
+          });
+          await batch.commit();
+        }
+        const skipped = offerPayloads.length - unique.length;
+        showToast(
+          skipped > 0
+            ? `Added ${unique.length} ${unique.length === 1 ? 'offer' : 'offers'} (${skipped} duplicate${skipped === 1 ? '' : 's'} skipped).`
+            : `Added ${unique.length} ${unique.length === 1 ? 'offer' : 'offers'}.`
+        );
+        return true;
+      } catch (err) {
+        reportFirestoreError(err, OperationType.WRITE, 'offers', 'Could not import offers.');
+        return false;
+      }
+    },
+    [ensureAuthenticated, offers, showToast, reportFirestoreError]
+  );
+
   const handleToggleOfferStatus = useCallback(
     async (offer, nextStatus) => {
       const authed = await ensureAuthenticated();
@@ -1012,6 +1088,7 @@ export default function App() {
                 categories={CATEGORIES}
                 inferCategory={inferCategory}
                 parseBankCsv={parseBankCsv}
+                parseSmartTransactions={parseSmartTransactions}
                 autoOpenCsv={autoOpenCsv}
                 onClearAutoOpenCsv={() => setAutoOpenCsv(false)}
                 onNavigate={navigateTo}
@@ -1026,7 +1103,10 @@ export default function App() {
                 cards={cards}
                 offers={offers}
                 categories={CATEGORIES}
+                catalog={CARD_CATALOG}
+                parseBankOffersText={parseBankOffersText}
                 onSaveOffer={handleSaveOffer}
+                onAddOffersBatch={handleAddOffersBatch}
                 onToggleOfferStatus={handleToggleOfferStatus}
                 onDeleteOffer={handleDeleteOffer}
               />

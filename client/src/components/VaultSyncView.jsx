@@ -448,10 +448,10 @@ export default function VaultSyncView({
         <section className="panel">
           <div className="row-between">
             <div>
-              <h2 className="panel-title">Import CSV statement (Free &amp; instant)</h2>
+              <h2 className="panel-title">Paste activity or drop a PDF / CSV (Free &amp; instant)</h2>
               <p className="panel-desc">
-                Drop an export from Chase, Amex, Capital One, Citi, Discover, or Apple Card. No
-                bank login or vault required.
+                Paste transactions straight from your bank page, or drop a PDF statement, QFX, or
+                CSV — parsed locally on your device with no bank login required.
               </p>
             </div>
             <button
@@ -460,7 +460,7 @@ export default function VaultSyncView({
               onClick={onOpenCsvImport}
             >
               <Upload size={14} aria-hidden="true" />
-              <span>Import bank CSV</span>
+              <span>Import purchases</span>
             </button>
           </div>
         </section>

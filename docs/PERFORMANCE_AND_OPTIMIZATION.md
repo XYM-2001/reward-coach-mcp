@@ -11,8 +11,8 @@ RewardCoach is tuned for low latency, minimal Firestore read/write billing (stay
 | **Bank sync Firestore queries (`server.js`)** | 8 queries (2× 4 collections) + 2 full audits | 3 queries (`cards`, `transactions`, `offers`) + 1 audit | **`-62.5%` Firestore read ops** on every sync |
 | **MCP tool Firestore queries (`mcpServer.js`)** | 4 collections queried on every tool call | Selective `need` flags per tool (1–4 collections) | **Up to `-75%` reads** (e.g., `list_active_offers_and_credits`: 4 → 1) |
 | **MCP bearer auth lookup (`authMiddleware.js`)** | 1 Firestore query + 1 `lastUsedAt` write per call | Bounded 30s TTL cache (`<=256` entries) + 5m write throttle + instant delete invalidation | **Eliminates repeat auth reads & write churn** |
-| **Frontend JS entry download (`vite.config.js`)** | 1 monolithic `957 kB` JS bundle | Code-split `103.47 kB` entry (`31.20 kB` gzip) + 4 lazy routes + 3 vendor chunks | **`-89%` app code** parsed on first load; 1-year vendor caching |
-| **Production Vite build time** | Monolithic bundle | Vite 8 + Rolldown `codeSplitting.groups` | **`1.05s`** clean build |
+| **Frontend JS entry download (`vite.config.js`)** | 1 monolithic `957 kB` JS bundle | Code-split `116.46 kB` entry (`35.39 kB` gzip) + 4 lazy routes + lazy `pdfjs` + 3 vendor chunks | **`-88%` app code** on first load; `pdfjs` (`0 B` until PDF drop) |
+| **Production Vite build time** | Monolithic bundle | Vite 8 + Rolldown `codeSplitting.groups` | **`1.71s`** clean build |
 
 ## 1. Algorithmic Optimization (`src/shared/rewardsEngine.js`)
 
@@ -58,26 +58,27 @@ BENCH_1000TX_5CARDS_MS=91.03 SPENT=124500 MISSED=2536.74
 
 ### Atomic Onboarding Batch Writes (`client/src/App.jsx`)
 
-`handleAddCardsBatch` chunks newly selected catalog cards plus their built-in recurring credits into 400-op `writeBatch` commits, minimizing round-trips and avoiding partial card states if connectivity drops mid-onboarding.
+`handleAddCardsBatch` and `handleAddOffersBatch` chunk records into 400-op `writeBatch` commits, minimizing round-trips and avoiding partial states if connectivity drops mid-import.
 
 ## 3. Frontend Bundle Splitting & Exact Output Sizes
 
-Configured via Vite 8 / Rolldown `output.codeSplitting.groups` (`vite.config.js`) combined with `React.lazy` + `Suspense` in `client/src/App.jsx` so secondary views load only when visited:
+Configured via Vite 8 / Rolldown `output.codeSplitting.groups` (`vite.config.js`) combined with `React.lazy` + `Suspense` in `client/src/App.jsx` and dynamic `import('unpdf')` in `client/src/lib/pdfStatementParser.js`:
 
 | Artifact (`dist/`) | Raw Size | Gzip Size | Caching Policy |
 | --- | --- | --- | --- |
 | `index.html` | `1.15 kB` | `0.55 kB` | `no-cache` |
-| `assets/index-*.css` | `31.79 kB` | `6.24 kB` | `1y, immutable` |
-| `assets/index-*.js` (app entry + Home) | `103.47 kB` | `31.20 kB` | `1y, immutable` |
-| `assets/icons-vendor-*.js` (`lucide-react`) | `10.38 kB` | `4.08 kB` | `1y, immutable` |
+| `assets/index-*.css` | `32.77 kB` | `6.34 kB` | `1y, immutable` |
+| `assets/index-*.js` (app entry + Home) | `116.46 kB` | `35.39 kB` | `1y, immutable` |
+| `assets/icons-vendor-*.js` (`lucide-react`) | `10.70 kB` | `4.19 kB` | `1y, immutable` |
 | `assets/react-vendor-*.js` (`react`, `react-dom`) | `217.57 kB` | `68.01 kB` | `1y, immutable` |
 | `assets/firebase-vendor-*.js` (`firebase/*`) | `580.65 kB` | `174.70 kB` | `1y, immutable` |
-| `assets/OffersCreditsView-*.js` *(lazy)* | `10.61 kB` | `2.99 kB` | `1y, immutable` |
-| `assets/BehaviorAuditView-*.js` *(lazy)* | `17.46 kB` | `4.86 kB` | `1y, immutable` |
+| `assets/OffersCreditsView-*.js` *(lazy)* | `16.79 kB` | `4.83 kB` | `1y, immutable` |
 | `assets/WalletView-*.js` *(lazy)* | `18.02 kB` | `4.90 kB` | `1y, immutable` |
-| `assets/ConnectView-*.js` *(lazy)* | `28.33 kB` | `6.98 kB` | `1y, immutable` |
+| `assets/BehaviorAuditView-*.js` *(lazy)* | `24.83 kB` | `7.12 kB` | `1y, immutable` |
+| `assets/ConnectView-*.js` *(lazy)* | `28.38 kB` | `6.99 kB` | `1y, immutable` |
+| `assets/pdfjs-*.js` *(dynamic on PDF drop only)* | `1,371.19 kB` | `429.14 kB` | `1y, immutable` |
 
-Because `react-vendor`, `firebase-vendor`, and `icons-vendor` live in dedicated content-hashed chunks, routine UI/engine deployments only invalidate the small `index-*.js` and lazy view chunks for returning users.
+Because `react-vendor`, `firebase-vendor`, and `icons-vendor` live in dedicated content-hashed chunks — and `unpdf`'s serverless `pdfjs` bundle loads strictly on demand — initial loads stay lightweight and routine UI deployments keep vendor chunks cached.
 
 ## 4. Runtime Responsiveness & Cloud Operations
 

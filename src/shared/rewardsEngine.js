@@ -150,7 +150,7 @@ export const CARD_CATALOG = [
     monthlyCaps: { groceries: 500 },
     transferPartners: [],
     builtInCredits: [
-      { title: '$7 Monthly Disney Bundle Credit', category: 'streaming', merchant: 'Disney', rewardAmount: 7, cadence: 'monthly' },
+      { title: '$10 Monthly Disney Streaming Credit', category: 'streaming', merchant: 'Disney', rewardAmount: 10, cadence: 'monthly' },
     ],
   },
   {
@@ -1890,6 +1890,549 @@ export function parseBankCsv(csvText) {
   }
 
   return results;
+}
+
+const MONTH_MAP = {
+  jan: '01', january: '01',
+  feb: '02', february: '02',
+  mar: '03', march: '03',
+  apr: '04', april: '04',
+  may: '05',
+  jun: '06', june: '06',
+  jul: '07', july: '07',
+  aug: '08', august: '08',
+  sep: '09', sept: '09', september: '09',
+  oct: '10', october: '10',
+  nov: '11', november: '11',
+  dec: '12', december: '12',
+};
+
+const STATEMENT_SKIP_RE = /\b(previous\s+balance|new\s+balance|total\s+balance|statement\s+balance|minimum\s+payment|interest\s+charged|finance\s+charge|credit\s+limit|available\s+credit|cash\s+advance\s+limit|opening\s+date|closing\s+date|statement\s+date|payment\s+due|late\s+fee|annual\s+percentage|apr|subtotal|total\s+fees|total\s+interest|total\s+payments|total\s+credits|page\s+\d+\s+of|account\s+number|card\s+ending)\b/i;
+
+const UI_CHROME_TX_RE = /^(pending|posted|processing|completed|date|transaction\s*date|trans\.?\s*date|description|merchant|category|amount|status|type|balance|actions|view\s+details|show\s+more|load\s+more|see\s+details|rewards|card|all\s+transactions|recent\s+activity|activity|debit|credit)$/i;
+
+const OFFER_CHROME_RE = /^(add\s+to\s+card|added|added\s+to\s+card|activate|activated|view\s+details|offer\s+details|details|terms|terms\s+apply|terms\s+and\s+conditions|online|in-?store|online\s*(&|and)\s*in-?store|all\s+offers|expiring\s+soon|saved|learn\s+more|eligible\s+cards|new|featured|redeem|shop\s+now|see\s+offer|expires\s+soon|recommended|for\s+you)$/i;
+
+function resolveShortYear(yy) {
+  const s = String(yy || '').trim();
+  if (s.length === 4) return s;
+  if (s.length === 2) return `20${s}`;
+  return String(new Date().getUTCFullYear());
+}
+
+function detectStatementYear(rawText, now = new Date()) {
+  const headerSample = String(rawText || '').slice(0, 1200);
+  const labeled = headerSample.match(/(?:statement|closing|billing|period|due\s+date|activity)[^0-9]{0,30}(20\d{2})\b/i);
+  if (labeled) return labeled[1];
+  const anyYear = headerSample.match(/\b(202[0-9]|203[0-5])\b/);
+  if (anyYear) return anyYear[1];
+  return String(now.getUTCFullYear());
+}
+
+function parseFlexibleDate(raw, defaultYear) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+
+  const ymd = s.match(/^(\d{4})(\d{2})(\d{2})/);
+  if (ymd) return `${ymd[1]}-${ymd[2]}-${ymd[3]}`;
+
+  const slashFull = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (slashFull) {
+    return `${resolveShortYear(slashFull[3])}-${slashFull[1].padStart(2, '0')}-${slashFull[2].padStart(2, '0')}`;
+  }
+
+  const slashShort = s.match(/^(\d{1,2})\/(\d{1,2})$/);
+  if (slashShort) {
+    const mm = Number(slashShort[1]);
+    const dd = Number(slashShort[2]);
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+      return `${defaultYear}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+    }
+  }
+
+  const monMatch = s.match(/^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:,?\s*(\d{2,4}))?$/i);
+  if (monMatch) {
+    const mm = MONTH_MAP[monMatch[1].toLowerCase().replace(/\.$/, '')];
+    const dd = Number(monMatch[2]);
+    if (mm && dd >= 1 && dd <= 31) {
+      const yyyy = monMatch[3] ? resolveShortYear(monMatch[3]) : defaultYear;
+      return `${yyyy}-${mm}-${String(dd).padStart(2, '0')}`;
+    }
+  }
+
+  return null;
+}
+
+function finalizeParsedRows(rawRows, prefix = 'imp') {
+  const seenCounts = new Map();
+  const out = [];
+  for (const row of rawRows) {
+    const merchant = String(row.merchant || '').replace(/\s+/g, ' ').trim();
+    const amount = round2(row.amount);
+    if (!merchant || !Number.isFinite(amount) || amount <= 0 || amount > 1000000) continue;
+    if (isBillPayment(merchant, row.type || '')) continue;
+    const category = row.category && row.category !== 'other'
+      ? normalizeCategory(row.category)
+      : inferCategory(merchant);
+    const date = row.date || new Date().toISOString().slice(0, 10);
+    const baseKey = row.externalIdSeed || `${prefix}|${date}|${amount.toFixed(2)}|${normalizeText(merchant)}`;
+    const occ = (seenCounts.get(baseKey) || 0) + 1;
+    seenCounts.set(baseKey, occ);
+    out.push({
+      date,
+      merchant: merchant.slice(0, 160),
+      category,
+      amount,
+      externalId: `${prefix}_${stableHash(`${baseKey}|${occ}`)}`,
+    });
+  }
+  return out;
+}
+
+function parseOfxTransactions(rawText, now = new Date()) {
+  const text = String(rawText || '');
+  if (!/<STMTTRN>/i.test(text)) return [];
+  const blocks = text.split(/<STMTTRN>/i).slice(1);
+  const rows = [];
+  const readTag = (block, tag) => {
+    const re = new RegExp(`<${tag}>\\s*([^<\\r\\n]+)`, 'i');
+    const m = block.match(re);
+    return m ? m[1].trim() : '';
+  };
+
+  for (const block of blocks) {
+    const trnType = readTag(block, 'TRNTYPE');
+    const dtPosted = readTag(block, 'DTPOSTED');
+    const trnAmt = parseMoney(readTag(block, 'TRNAMT'));
+    const name = readTag(block, 'NAME');
+    const memo = readTag(block, 'MEMO');
+    const fitId = readTag(block, 'FITID');
+
+    const merchant = (name || memo || '').replace(/\s+/g, ' ').trim();
+    if (!merchant || !Number.isFinite(trnAmt) || trnAmt === 0) continue;
+    // In OFX credit/bank exports, purchases are negative debits; positive amounts are payments/credits.
+    if (trnAmt > 0) continue;
+    if (/^(PAYMENT|CREDIT|DEP|DIRECTDEP)$/i.test(trnType)) continue;
+    if (isBillPayment(merchant, trnType)) continue;
+
+    const date = parseFlexibleDate(dtPosted, String(now.getUTCFullYear())) || now.toISOString().slice(0, 10);
+    rows.push({
+      date,
+      merchant,
+      category: inferCategory(merchant),
+      amount: Math.abs(trnAmt),
+      type: trnType,
+      externalIdSeed: fitId ? `ofx_fit_${fitId}` : '',
+    });
+  }
+
+  return finalizeParsedRows(rows, 'ofx');
+}
+
+function parseTabTableTransactions(rawText, defaultYear) {
+  const lines = String(rawText || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const tabLines = lines.filter((l) => l.includes('\t'));
+  if (tabLines.length < 2) return [];
+
+  const parsedCandidates = [];
+  let posCount = 0;
+  let negCount = 0;
+
+  for (const line of tabLines) {
+    const cols = line.split('\t').map((c) => c.trim()).filter((c) => c !== '');
+    if (cols.length < 2) continue;
+    if (STATEMENT_SKIP_RE.test(line)) continue;
+
+    let date = null;
+    let amountRaw = null;
+    let merchant = '';
+    let category = 'other';
+
+    for (const col of cols) {
+      if (!date) {
+        const d = parseFlexibleDate(col, defaultYear);
+        if (d) {
+          date = d;
+          continue;
+        }
+      }
+      if (/^[+-]?\(?\$?\s*\d{1,3}(?:,\d{3})*(?:\.\d{2})\)?$/.test(col) || /^[+-]?\$\d+(?:\.\d{1,2})?$/.test(col)) {
+        const m = parseMoney(col);
+        if (Number.isFinite(m) && m !== 0 && amountRaw === null) {
+          amountRaw = m;
+          continue;
+        }
+      }
+      if (UI_CHROME_TX_RE.test(col)) continue;
+      if (CATEGORY_IDS.has(normalizeCategory(col)) && col.length <= 24 && merchant) {
+        category = normalizeCategory(col);
+        continue;
+      }
+      if (!merchant && /[a-zA-Z]{2,}/.test(col)) {
+        merchant = col;
+      }
+    }
+
+    if (!date || !merchant || amountRaw === null) continue;
+    if (isBillPayment(merchant)) continue;
+    if (amountRaw < 0) negCount += 1;
+    else posCount += 1;
+    parsedCandidates.push({ date, merchant, category, amountRaw });
+  }
+
+  if (parsedCandidates.length === 0) return [];
+  const negativePurchases = negCount > posCount;
+  const rows = [];
+  for (const c of parsedCandidates) {
+    if (negativePurchases) {
+      if (c.amountRaw > 0) continue;
+      rows.push({ date: c.date, merchant: c.merchant, category: c.category, amount: Math.abs(c.amountRaw) });
+    } else {
+      if (c.amountRaw < 0) continue;
+      rows.push({ date: c.date, merchant: c.merchant, category: c.category, amount: c.amountRaw });
+    }
+  }
+  return finalizeParsedRows(rows, 'tbl');
+}
+
+function parseStatementAndWebPaste(rawText, now = new Date()) {
+  const defaultYear = detectStatementYear(rawText, now);
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+
+  // Pass A: Single-line statement entries (e.g., "12/28/2026 TRADER JOE'S #142 $84.12" or "Dec 28 Uber Trip 24.50")
+  const singleLineCandidates = [];
+  let posCount = 0;
+  let negCount = 0;
+
+  const dateLeadRe = /^(?:(\d{4}-\d{2}-\d{2})|(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)|((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s*\d{2,4})?))\s+/i;
+  const trailingAmtRe = /\s+([+-]?\(?\$?\s*\d{1,3}(?:,\d{3})*\.\d{2}\)?(?:\s*CR)?|[+-]?\$\d+(?:,\d{3})*(?:\.\d{1,2})?(?:\s*CR)?)$/i;
+
+  for (const line of lines) {
+    if (STATEMENT_SKIP_RE.test(line)) continue;
+    const dm = line.match(dateLeadRe);
+    if (!dm) continue;
+    const rawDate = dm[1] || dm[2] || dm[3];
+    const date = parseFlexibleDate(rawDate, defaultYear);
+    if (!date) continue;
+
+    let rest = line.slice(dm[0].length).trim();
+    // Strip optional second posting date (common on Chase/Citi PDF statements: "12/28 12/29 MERCHANT 45.00")
+    const secondDate = rest.match(dateLeadRe);
+    if (secondDate) rest = rest.slice(secondDate[0].length).trim();
+
+    const am = rest.match(trailingAmtRe);
+    if (!am) continue;
+    const rawAmtStr = am[1].trim();
+    if (/\bCR$/i.test(rawAmtStr)) continue; // Credit / payment indicator on statements
+
+    const merchant = rest.slice(0, am.index).replace(/\s*[-|•]\s*$/, '').trim();
+    if (!merchant || !/[a-zA-Z]{2,}/.test(merchant) || isBillPayment(merchant)) continue;
+    if (/\b(refund|return|credit\s+applied|statement\s+credit|reward\s+credit)\b/i.test(merchant)) continue;
+
+    const val = parseMoney(rawAmtStr);
+    if (!Number.isFinite(val) || val === 0) continue;
+    if (val < 0) negCount += 1;
+    else posCount += 1;
+    singleLineCandidates.push({ date, merchant, rawAmt: val });
+  }
+
+  if (singleLineCandidates.length >= 1) {
+    const negativePurchases = negCount > posCount;
+    const rows = singleLineCandidates
+      .filter((c) => (negativePurchases ? c.rawAmt < 0 : c.rawAmt > 0))
+      .map((c) => ({
+        date: c.date,
+        merchant: c.merchant,
+        category: inferCategory(c.merchant),
+        amount: Math.abs(c.rawAmt),
+      }));
+    if (rows.length > 0) return finalizeParsedRows(rows, 'stmt');
+  }
+
+  // Pass B: Multi-line webpage copy-paste (Chase/Amex/Capital One activity cards)
+  const dateOnlyRe = /^(?:(\d{4}-\d{2}-\d{2})|(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)|((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s*\d{2,4})?))$/i;
+  const amtOnlyRe = /^([+-]?\s*\$?\s*\d{1,3}(?:,\d{3})*\.\d{2}|[+-]\s*\$\d+(?:,\d{3})*(?:\.\d{1,2})?|\$\d+(?:,\d{3})*(?:\.\d{1,2})?)$/;
+
+  const multiCandidates = [];
+  let currentDate = null;
+  let merchantLines = [];
+  let mPos = 0;
+  let mNeg = 0;
+
+  for (const line of lines) {
+    if (STATEMENT_SKIP_RE.test(line)) {
+      merchantLines = [];
+      continue;
+    }
+    const dm = line.match(dateOnlyRe);
+    if (dm) {
+      currentDate = parseFlexibleDate(dm[1] || dm[2] || dm[3], defaultYear);
+      merchantLines = [];
+      continue;
+    }
+    if (UI_CHROME_TX_RE.test(line)) continue;
+
+    const am = line.match(amtOnlyRe);
+    if (am && currentDate && merchantLines.length > 0) {
+      const cleanedAmt = am[1].replace(/\s+/g, '');
+      const isExplicitCredit = /^\+/.test(cleanedAmt);
+      const val = parseMoney(cleanedAmt);
+      const merchant = merchantLines[0].trim();
+      merchantLines = [];
+      if (!Number.isFinite(val) || val === 0 || isExplicitCredit) continue;
+      if (!/[a-zA-Z]{2,}/.test(merchant) || isBillPayment(merchant)) continue;
+      if (/\b(refund|statement\s+credit|autopay)\b/i.test(merchant)) continue;
+      if (val < 0) mNeg += 1;
+      else mPos += 1;
+      multiCandidates.push({ date: currentDate, merchant, rawAmt: val });
+      continue;
+    }
+
+    if (currentDate && /[a-zA-Z]{2,}/.test(line) && line.length <= 120) {
+      merchantLines.push(line);
+      if (merchantLines.length > 3) merchantLines = merchantLines.slice(-2);
+    }
+  }
+
+  if (multiCandidates.length > 0) {
+    const negativePurchases = mNeg > mPos;
+    const rows = multiCandidates
+      .filter((c) => (negativePurchases ? c.rawAmt < 0 : c.rawAmt > 0))
+      .map((c) => ({
+        date: c.date,
+        merchant: c.merchant,
+        category: inferCategory(c.merchant),
+        amount: Math.abs(c.rawAmt),
+      }));
+    return finalizeParsedRows(rows, 'paste');
+  }
+
+  return [];
+}
+
+function parseQuickTransactionList(rawText, now = new Date()) {
+  const today = now.toISOString().slice(0, 10);
+  const chunks = String(rawText || '')
+    .split(/\r?\n|;\s*|,\s+(?=[A-Za-z])/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const rows = [];
+  for (const chunk of chunks) {
+    if (STATEMENT_SKIP_RE.test(chunk) || UI_CHROME_TX_RE.test(chunk)) continue;
+    const m = chunk.match(/^(.+?)\s+(?:[-:]\s*)?\$?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)$/);
+    if (!m) continue;
+    const merchant = m[1].replace(/[-–:|,]+$/, '').trim();
+    const amount = parseMoney(m[2]);
+    if (!merchant || merchant.length > 120 || !/[a-zA-Z]{2,}/.test(merchant)) continue;
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 100000) continue;
+    if (isBillPayment(merchant)) continue;
+    rows.push({
+      date: today,
+      merchant,
+      category: inferCategory(merchant),
+      amount,
+    });
+  }
+  return finalizeParsedRows(rows, 'quick');
+}
+
+/**
+ * Auto-detect and parse purchases from OFX/QFX, CSV, tab-separated tables,
+ * PDF/statement lines, multi-line bank webpage paste, or quick plain-text lines.
+ * Returns { format, rows }.
+ */
+export function parseSmartTransactions(rawText, { now = new Date() } = {}) {
+  const text = String(rawText || '').trim();
+  if (!text) return { format: 'empty', rows: [] };
+
+  const ofxRows = parseOfxTransactions(text, now);
+  if (ofxRows.length > 0) return { format: 'ofx', rows: ofxRows };
+
+  const csvRows = parseBankCsv(text);
+  if (csvRows.length > 0) return { format: 'csv', rows: csvRows };
+
+  const defaultYear = detectStatementYear(text, now);
+  const tableRows = parseTabTableTransactions(text, defaultYear);
+  if (tableRows.length > 0) return { format: 'table', rows: tableRows };
+
+  const stmtRows = parseStatementAndWebPaste(text, now);
+  if (stmtRows.length > 0) return { format: 'statement', rows: stmtRows };
+
+  const quickRows = parseQuickTransactionList(text, now);
+  if (quickRows.length > 0) return { format: 'quick', rows: quickRows };
+
+  return { format: 'unknown', rows: [] };
+}
+
+function parseOfferExpiry(text, now = new Date()) {
+  const s = String(text || '');
+  const rel = s.match(/(\d+)\s+days?\s+(?:left|remaining)/i);
+  if (rel) {
+    const days = Math.min(3650, Math.max(0, Number(rel[1]) || 0));
+    return isoDateDaysOffset(days, now);
+  }
+  const abs = s.match(/(?:exp(?:ires?)?|valid\s+(?:through|thru|until)|ends?)[:\s]+((?:\d{4}-\d{2}-\d{2})|(?:\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)|(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s*\d{2,4})?))/i);
+  if (abs) {
+    return parseFlexibleDate(abs[1], String(now.getUTCFullYear())) || '';
+  }
+  return '';
+}
+
+function extractOfferFromText(merchantHint, detailText, now) {
+  const combined = String(detailText || '').trim();
+  if (!combined) return null;
+
+  const pctMatch = combined.match(/(\d+(?:\.\d+)?)\s*%\s*(?:cash\s*)?(?:back|off)/i);
+  const ptsMatch = combined.match(/(?:get|earn|\+)\s*([\d,]+)\s*(?:bonus\s*)?(?:membership\s+rewards\s+|ultimate\s+rewards\s+)?(?:points|pts|miles)\b/i);
+  const spendBackMatch = combined.match(/spend\s+\$?([\d,]+(?:\.\d{1,2})?)[^$]{0,45}?(?:get|earn|back)\s+\$?([\d,]+(?:\.\d{1,2})?)/i);
+  const backOnMatch = combined.match(/\$?([\d,]+(?:\.\d{1,2})?)\s*(?:cash\s*)?(?:back|off|statement\s+credit)\s+(?:on|when\s+you\s+spend|with)\s+\$?([\d,]+(?:\.\d{1,2})?)/i);
+  const flatMatch = combined.match(/(?:get|earn|\+)\s*\$([\d,]+(?:\.\d{1,2})?)\s*(?:cash\s*)?(?:back|statement\s+credit|off)?/i)
+    || combined.match(/\$([\d,]+(?:\.\d{1,2})?)\s*(?:cash\s*)?(?:back|statement\s+credit)/i);
+  const maxMatch = combined.match(/(?:up\s+to|max(?:imum)?(?:\s+of)?)\s+\$([\d,]+(?:\.\d{1,2})?)/i);
+  const minOnlyMatch = combined.match(/(?:spend|purchases?\s+of|on)\s+\$?([\d,]+(?:\.\d{1,2})?)(?:\+|\s+or\s+more)?/i);
+
+  let rewardType = null;
+  let rewardAmount = 0;
+  let minSpend = 0;
+  let maxReward = 0;
+
+  if (ptsMatch) {
+    rewardType = 'bonus_points';
+    rewardAmount = Number(ptsMatch[1].replace(/,/g, '')) || 0;
+    if (minOnlyMatch) minSpend = Number(minOnlyMatch[1].replace(/,/g, '')) || 0;
+    maxReward = 0;
+  } else if (pctMatch) {
+    rewardType = 'percent_back';
+    rewardAmount = Number(pctMatch[1]) || 0;
+    if (maxMatch) maxReward = Number(maxMatch[1].replace(/,/g, '')) || 0;
+    if (minOnlyMatch) minSpend = Number(minOnlyMatch[1].replace(/,/g, '')) || 0;
+  } else if (spendBackMatch) {
+    rewardType = 'flat_credit';
+    minSpend = Number(spendBackMatch[1].replace(/,/g, '')) || 0;
+    rewardAmount = Number(spendBackMatch[2].replace(/,/g, '')) || 0;
+    maxReward = rewardAmount;
+  } else if (backOnMatch) {
+    rewardType = 'flat_credit';
+    rewardAmount = Number(backOnMatch[1].replace(/,/g, '')) || 0;
+    minSpend = Number(backOnMatch[2].replace(/,/g, '')) || 0;
+    maxReward = rewardAmount;
+  } else if (flatMatch) {
+    rewardType = 'flat_credit';
+    rewardAmount = Number(flatMatch[1].replace(/,/g, '')) || 0;
+    maxReward = rewardAmount;
+    if (minOnlyMatch) minSpend = Number(minOnlyMatch[1].replace(/,/g, '')) || 0;
+  }
+
+  if (!rewardType || rewardAmount <= 0) return null;
+
+  const merchant = String(merchantHint || '')
+    .replace(/\s*[-–:|•]+\s*$/, '')
+    .replace(/^\s*[-–:|•]+\s*/, '')
+    .trim()
+    .slice(0, 120);
+  if (!merchant || !/[a-zA-Z]{2,}/.test(merchant)) return null;
+
+  const expiresAt = parseOfferExpiry(combined, now);
+  const summary =
+    rewardType === 'percent_back'
+      ? `${rewardAmount}% back${maxReward > 0 ? ` (up to $${maxReward})` : ''}`
+      : rewardType === 'bonus_points'
+        ? `+${rewardAmount.toLocaleString()} pts${minSpend > 0 ? ` on $${minSpend}+` : ''}`
+        : `$${rewardAmount} back${minSpend > 0 ? ` on $${minSpend}+` : ''}`;
+
+  return {
+    title: `${merchant} — ${summary}`.slice(0, 140),
+    merchant,
+    category: inferCategory(merchant),
+    rewardType,
+    rewardAmount: Math.min(100000, Math.max(0, rewardAmount)),
+    minSpend: Math.min(1000000, Math.max(0, minSpend)),
+    maxReward: Math.min(100000, Math.max(0, maxReward)),
+    cadence: 'once',
+    expiresAt: String(expiresAt || '').slice(0, 25),
+  };
+}
+
+/**
+ * Parse copied Amex Offers, Chase Offers, Capital One Offers, Citi Offers,
+ * or quick plain-text coupon lines into structured offer drafts.
+ */
+export function parseBankOffersText(rawText, { now = new Date() } = {}) {
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter((l) => l && !OFFER_CHROME_RE.test(l));
+
+  if (lines.length === 0) return [];
+
+  const offers = [];
+  const seen = new Set();
+  const pushUnique = (item) => {
+    if (!item) return;
+    const key = `${normalizeText(item.merchant)}::${normalizeText(item.title)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    offers.push(item);
+  };
+
+  let pendingMerchant = '';
+  let pendingDetails = [];
+
+  const flushPending = () => {
+    if (pendingMerchant && pendingDetails.length > 0) {
+      pushUnique(extractOfferFromText(pendingMerchant, pendingDetails.join(' '), now));
+    }
+    pendingMerchant = '';
+    pendingDetails = [];
+  };
+
+  const isDetailLine = (line) =>
+    /(?:\d+(?:\.\d+)?%\s*(?:cash\s*)?(?:back|off)|spend\s+\$?[\d,]+|\$[\d,]+\s*(?:cash\s*)?(?:back|off|statement\s+credit)|get\s+\$?[\d,]+|earn\s+\$?[\d,]+|bonus\s+points|\bpoints\b|\bexp(?:ires?)?[:\s]|\d+\s+days?\s+left)/i.test(line);
+
+  for (const line of lines) {
+    // Single-line form: "Starbucks - 10% back up to $5, expires 01/31/2027"
+    const sepMatch = line.match(/^([^:$–—]+?)\s*(?:[:–—-]|\s+(?=spend\s|\d+(?:\.\d+)?%|\$[\d,]+\s*(?:cash\s*)?back))/i);
+    if (
+      isDetailLine(line)
+      && sepMatch
+      && /[a-zA-Z]{2,}/.test(sepMatch[1])
+      && sepMatch[1].length <= 60
+      && !/^(earn|get|spend|save|receive|enjoy|use|up\s+to|when\s+you)\b/i.test(sepMatch[1].trim())
+    ) {
+      const parsed = extractOfferFromText(sepMatch[1], line.slice(sepMatch[1].length), now);
+      if (parsed) {
+        flushPending();
+        pushUnique(parsed);
+        continue;
+      }
+    }
+
+    if (isDetailLine(line)) {
+      if (pendingMerchant) {
+        pendingDetails.push(line);
+      } else if (offers.length > 0 && (/\bexp(?:ires?)?[:\s]|\d+\s+days?\s+left/i.test(line))) {
+        const exp = parseOfferExpiry(line, now);
+        if (exp && !offers[offers.length - 1].expiresAt) {
+          offers[offers.length - 1].expiresAt = exp;
+        }
+      }
+      continue;
+    }
+
+    // Looks like a merchant heading line
+    if (line.length <= 70 && /[a-zA-Z]{2,}/.test(line)) {
+      if (pendingDetails.length > 0) flushPending();
+      pendingMerchant = line;
+    }
+  }
+  flushPending();
+
+  return offers;
 }
 
 function buildSamplePreviewData() {

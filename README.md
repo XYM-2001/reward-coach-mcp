@@ -19,14 +19,14 @@ RewardCoach is a privacy-first credit card rewards optimizer, spending coach, ze
 - **5-Tab Streamlined Interface**:
   1. **Home** — Instant merchant/amount picker, category cheat sheet, 1-click `Log swipe`, top-3 **Worth fixing** coaching list with collapsible steps, and **Ask coach** chat (free deterministic zero-token coach by default; provider dropdown appears only when a BYOK key is unlocked).
   2. **Cards** — Multi-select `Quick Pick` catalog (25+ US cards), issuer filter pills, realistic mini card visuals, bonus-only multiplier display, annual fee vs. tracked credit offset, redemption-mode warnings (shown only on transferable currencies), and collapsed `Advanced terms & multipliers`.
-  3. **Spending** — Focused empty-state onboarding with 1-click CSV upload, filename-based automatic card matching (e.g., `Chase_Sapphire_Dec.csv`), RFC-4180 client-side parsing with bill-payment filtering, unified 4-cell KPI strip, category spend bars, **Top places to switch**, and searchable desktop/mobile transaction ledger.
-  4. **Perks** — Recurring statement credits and one-time merchant offers with expiry countdown badges, remaining-budget tracking, and 1-click Mark Used / Reset controls.
+  3. **Spending** — Focused empty-state onboarding with a universal **Import purchases** hub: **Paste straight from your bank page** (or quick lines like `Whole Foods $92, Sweetgreen $18.50`), **drop a monthly PDF statement** (extracted 100% locally in your browser via lazy-loaded `unpdf`), QFX/OFX, or CSV with filename/header card auto-matching, editable row preview, and per-bank download guides.
+  4. **Perks** — Built-in recurring statement credits (including updated 2026 terms like Amex Blue Cash Preferred's $10/mo Disney Streaming Credit), 1-click **Sync missing built-in credits**, direct **Chase Offers / Amex Offers** portal shortcuts, and **Import offers** smart paste parser.
   5. **Connect** — Three clean hubs:
      - **AI Assistants** — 2-click **Connect Antigravity** wizard that mints a hashed token, pre-fills the JSON snippet, and shows tabbed setup steps for Antigravity, Claude/ChatGPT, or raw URL/token.
-     - **Bank Sync** — CSV-first instant import card, optional **SimpleFIN Bridge** read-only auto-sync, and collapsible **Plaid** developer keys.
+     - **Bank Sync** — Instant paste/PDF/CSV import card, optional **SimpleFIN Bridge** read-only auto-sync, and collapsible **Plaid** developer keys.
      - **AI Models** — Tabbed provider switcher (`Gemini`, `OpenAI`, `Anthropic`, `Custom API`) backed by the client-side encrypted vault.
 - **Deterministic Shared Engine (`src/shared/rewardsEngine.js`)**: Pure, zero-dependency JavaScript executed identically in the browser, REST API, and MCP tools so card picks and audits never diverge between UI and AI agents.
-- **Multi-Source Transaction Ingestion**: 1-click swipe logging on Home, manual modal logging, browser-parsed CSV imports, SimpleFIN Bridge, Plaid (`sandbox` / `production`), and MCP `log_purchase`.
+- **Multi-Source Transaction Ingestion**: Paste from bank website, quick plain-text list, local PDF statement extraction (`unpdf` lazy chunk), QFX/OFX, browser-parsed CSV imports, 1-click Home swipe logging, SimpleFIN Bridge, Plaid (`sandbox` / `production`), and MCP `log_purchase`.
 - **Flexible AI Routing**: Antigravity/external MCP agent (reuses assistant quota), free built-in deterministic coach, Gemini (`@google/genai` with `store: false`), OpenAI, Anthropic, or SSRF-guarded custom HTTPS OpenAI-compatible endpoints.
 
 ## Engineering Highlights (Measured)
@@ -36,10 +36,10 @@ RewardCoach is a privacy-first credit card rewards optimizer, spending coach, ze
 | **1,000-tx × 5-card audit** | **`91.03 ms`** | Incremental `O(N log N)` per-month spend map replaced the original `O(N²)` prior-transaction re-scan. |
 | **Bank sync Firestore queries** | **`8 → 3` (-62.5%)** | Single-pass `auditTransactions` computes both new row scores and summary totals without re-reading collections. |
 | **MCP Firestore reads** | **Up to `-75%`** | Per-tool selective collection loading (`list_active_offers_and_credits` reads 1 of 4 collections) + bounded 30s token TTL cache. |
-| **App entry JS chunk** | **`103.47 kB`** (`31.20 kB` gzip) | Split from a single `957 kB` bundle via Vite 8 `codeSplitting.groups` + `React.lazy` view loading. |
+| **App entry JS chunk** | **`116.46 kB`** (`35.39 kB` gzip) | Split from a single `957 kB` bundle via Vite 8 `codeSplitting.groups` + `React.lazy`; `pdfjs` (`1,371.19 kB`) loads only when dropping a PDF. |
 | **Vendor cache efficiency** | **1-year immutable** | Hashed `dist/assets/*` served with `Cache-Control: public, max-age=31536000, immutable`; API/MCP forced `no-store`. |
-| **Automated verification** | **27/27 tests passing** | 9 `node:test` suites covering engine math, cap resets, vault AES-256-GCM crypto, SSRF guards, MCP E2E, and instant cache revocation. |
-| **Production build time** | **`1.05s`** | Vite 8 + Rolldown bundling on Node.js 22. |
+| **Automated verification** | **31/31 tests passing** | 9 `node:test` suites covering engine math, cap resets, OFX/PDF/paste/offer parsers, vault AES-256-GCM crypto, SSRF guards, MCP E2E, and instant cache revocation. |
+| **Production build time** | **`1.71s`** | Vite 8 + Rolldown bundling on Node.js 22. |
 
 See [Performance & Optimization](docs/PERFORMANCE_AND_OPTIMIZATION.md) for full methodology and chunk tables.
 
@@ -47,8 +47,9 @@ See [Performance & Optimization](docs/PERFORMANCE_AND_OPTIMIZATION.md) for full 
 
 1. Open your deployed app at `<YOUR_SERVICE_URL>` and click **Sign in with Google**.
 2. On **Home** (or **Cards**), select the credit cards in your wallet and click **Add N cards** — built-in recurring statement credits are seeded atomically.
-3. Click **Import CSV** in **Spending** to drop a statement from Chase, Amex, Capital One, Citi, Discover, or Apple Card (parsed locally; bill payments skipped).
-4. Open **Connect → AI Assistants**, click **Connect Antigravity**, copy the pre-filled JSON snippet into your MCP client config, and ask: *"I'm going to dinner for $85, which card should I use?"*
+3. Click **Import purchases** in **Spending** to paste recent activity straight from your bank website, type quick lines, or drop a PDF statement / QFX / CSV (parsed locally on your device; bill payments skipped).
+4. Open **Perks** to click your issuer's offers link (**Chase Offers**, **Amex Offers**, etc.) and paste targeted coupons via **Import offers**.
+5. Open **Connect → AI Assistants**, click **Connect Antigravity**, copy the pre-filled JSON snippet into your MCP client config, and ask: *"I'm going to dinner for $85, which card should I use?"*
 
 ## MCP Tools (`/mcp`)
 

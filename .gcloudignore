@@ -5,6 +5,7 @@
 .env*
 .cache/
 node_modules/.cache/
+node_modules/unpdf/
 .turbo/
 coverage/
 *.map
