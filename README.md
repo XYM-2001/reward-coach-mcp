@@ -59,11 +59,12 @@ All calls authenticate with `Authorization: Bearer <YOUR_MCP_TOKEN>` over statel
 
 | Tool | Scope | Purpose |
 | --- | --- | --- |
+| `get_personal_intelligence_brief` | `read` | Holistic brief: spending persona, trends, ticket sizes, weekday/weekend rhythm, recurring bills, card ROI, ecosystem synergies, redemption playbook, and top 3 next-card fits (`balanced` or `strict` privacyMode). |
 | `recommend_card` | `read` | Rank wallet cards for a merchant, category, and amount. |
 | `get_wallet_summary` | `read` | Summarize cards, annual fees, multipliers, balances, and redemption modes. |
-| `get_coaching_plan` | `read` | Return prioritized redemption, habit, perk, cap, bonus, and fee ROI alerts. |
-| `audit_missed_rewards` | `read` | Compare earned vs. optimal rewards and estimate annualized leaks. |
-| `get_spending_behavior` | `read` | Analyze top categories, merchants, and recurring habit leaks. |
+| `get_coaching_plan` | `read` | Return prioritized redemption, synergy, habit, perk, cap, bonus, and fee ROI alerts. |
+| `audit_missed_rewards` | `read` | Compare earned vs. optimal rewards and estimate annualized leaks (`privacyMode` supported). |
+| `get_spending_behavior` | `read` | Analyze persona, trends, recurring bills, top categories/merchants, habit leaks, and card gaps (`privacyMode` supported). |
 | `list_active_offers_and_credits` | `read` | List active merchant offers and unused recurring credits. |
 | `log_purchase` | `write` | Record a purchase and score missed rewards against the wallet. |
 | `add_or_update_offer` | `write` | Create or update a merchant offer or recurring credit. |

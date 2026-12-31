@@ -18,6 +18,7 @@ import {
 export default function BehaviorAuditView({
   cards,
   audit,
+  intelligence = null,
   categories,
   inferCategory,
   bankConnections = [],
@@ -307,6 +308,111 @@ export default function BehaviorAuditView({
               )}
             </section>
           </div>
+
+          {intelligence && (
+            <section className="panel" aria-label="Spending style and smart insights">
+              <div className="panel-header panel-header-top">
+                <div>
+                  <h2 className="panel-title">
+                    {intelligence.persona?.label || 'Spending insights'}
+                  </h2>
+                  {intelligence.persona?.summary && (
+                    <p className="panel-desc">{intelligence.persona.summary}</p>
+                  )}
+                </div>
+                {intelligence.cadenceAndTrends?.avgMonthlySpendUsd > 0 && (
+                  <div className="text-right num" style={{ flexShrink: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: 15 }}>
+                      {formatCurrency(intelligence.cadenceAndTrends.avgMonthlySpendUsd, { decimals: 0 })}/mo
+                    </div>
+                    <div className="small muted">
+                      avg ticket {formatCurrency(intelligence.cadenceAndTrends.avgTxAmountUsd, { decimals: 0 })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {intelligence.persona?.signals?.length > 0 && (
+                <div className="row" style={{ gap: 6, marginBottom: 14 }}>
+                  {intelligence.persona.signals.map((sig) => (
+                    <span key={sig} className="badge badge-neutral">
+                      {sig}
+                    </span>
+                  ))}
+                  {intelligence.cadenceAndTrends?.rhythm?.topSpendingDays?.length > 0 && (
+                    <span className="badge badge-neutral">
+                      Peak: {intelligence.cadenceAndTrends.rhythm.topSpendingDays.join(' & ')}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {(intelligence.ecosystemSynergies?.length > 0 ||
+                intelligence.recurringSubscriptions?.length > 0 ||
+                intelligence.walletGapAnalysis?.length > 0) && (
+                <div className="hairline-list">
+                  {(intelligence.ecosystemSynergies || []).slice(0, 2).map((syn) => (
+                    <div key={syn.title} className="hairline-row">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 13.5 }}>{syn.title}</div>
+                        <div className="small secondary">{syn.detail}</div>
+                      </div>
+                      <span className="badge badge-brand badge-nowrap">Points tip</span>
+                    </div>
+                  ))}
+                  {(intelligence.recurringSubscriptions || []).slice(0, 3).map((sub) => (
+                    <div key={`${sub.merchant}-${sub.currentCardName}`} className="hairline-row">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                          {sub.merchant}{' '}
+                          <span className="small muted num">
+                            · {formatCurrency(sub.avgAmountUsd)} / ~{sub.cadenceDays}d
+                          </span>
+                        </div>
+                        <div className="small secondary">
+                          {sub.annualGainUsd > 0.5
+                            ? `Currently on ${sub.currentCardName} — switch to ${sub.optimalCardName}.`
+                            : `Recurring on ${sub.currentCardName} (already optimal).`}
+                        </div>
+                      </div>
+                      {sub.annualGainUsd > 0.5 ? (
+                        <span className="badge badge-positive num badge-nowrap">
+                          +{formatCurrency(sub.annualGainUsd, { decimals: 0 })}/yr
+                        </span>
+                      ) : (
+                        <span className="badge badge-neutral badge-nowrap">Auto-pay</span>
+                      )}
+                    </div>
+                  ))}
+                  {(intelligence.walletGapAnalysis || []).slice(0, 2).map((gap) => (
+                    <div key={gap.catalogId} className="hairline-row">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                          Consider {gap.name}
+                          {gap.annualFee > 0 ? (
+                            <span className="small muted num"> · {formatCurrency(gap.annualFee, { decimals: 0 })} fee</span>
+                          ) : (
+                            <span className="small muted"> · No annual fee</span>
+                          )}
+                        </div>
+                        <div className="small secondary">
+                          {gap.reason}
+                          {gap.potentialCreditsUsd > 0
+                            ? ` Plus up to ${formatCurrency(gap.potentialCreditsUsd, { decimals: 0 })}/yr in built-in credits.`
+                            : ''}
+                        </div>
+                      </div>
+                      <span className="badge badge-positive num badge-nowrap">
+                        {gap.netGainNoCreditsUsd >= 0
+                          ? `+${formatCurrency(gap.netGainNoCreditsUsd, { decimals: 0 })}/yr net`
+                          : `Up to +${formatCurrency(gap.netGainWithCreditsUsd, { decimals: 0 })}/yr`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
           <section className="panel">
             <div className="panel-header">

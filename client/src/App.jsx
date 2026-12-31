@@ -25,6 +25,7 @@ import {
   answerQuickQuestion,
   parseBankOffersText,
 } from '../../src/shared/rewardsEngine.js';
+import { buildSpendingIntelligence } from '../../src/shared/spendingIntelligence.js';
 import {
   clearOAuthQueryParam,
   consumePendingPlaidToken,
@@ -322,6 +323,11 @@ export default function App() {
         completedKeys: [],
         precomputedAudit: audit,
       }),
+    [cards, transactions, offers, audit]
+  );
+
+  const intelligence = useMemo(
+    () => buildSpendingIntelligence({ cards, transactions, offers, audit }),
     [cards, transactions, offers, audit]
   );
 
@@ -1276,6 +1282,7 @@ export default function App() {
               <BehaviorAuditView
                 cards={cards}
                 audit={audit}
+                intelligence={intelligence}
                 categories={CATEGORIES}
                 inferCategory={inferCategory}
                 bankConnections={bankConnections}

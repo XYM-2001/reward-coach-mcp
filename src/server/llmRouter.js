@@ -6,6 +6,10 @@ import {
   auditTransactions,
   buildCoachingPlan,
 } from '../shared/rewardsEngine.js';
+import {
+  buildSpendingIntelligence,
+  formatIntelligenceForAi,
+} from '../shared/spendingIntelligence.js';
 
 function ipv4ToInt(ip) {
   const parts = ip.split('.').map(Number);
@@ -133,9 +137,19 @@ export async function validateCustomLlmEndpoint(rawUrl) {
   return parsed.toString();
 }
 
-function buildGroundingContext({ question, cards, transactions, offers, completedKeys }) {
+function buildGroundingContext({
+  question,
+  cards,
+  transactions,
+  offers,
+  completedKeys,
+  privacyMode = 'balanced',
+}) {
+  const safePrivacyMode = privacyMode === 'strict' ? 'strict' : 'balanced';
+  const strict = safePrivacyMode === 'strict';
   const audit = auditTransactions({ cards, transactions, offers });
   const plan = buildCoachingPlan({ cards, transactions, offers, completedKeys, precomputedAudit: audit });
+  const intelligence = buildSpendingIntelligence({ cards, transactions, offers, audit });
   const quick = answerQuickQuestion({
     question,
     cards,
@@ -152,10 +166,13 @@ function buildGroundingContext({ question, cards, transactions, offers, complete
     annualFee: c.annualFee || 0,
     rewardCurrency: c.rewardCurrency,
     pointValueCents: c.pointValueCents,
-    pointsBalance: c.pointsBalance || 0,
+    pointsBalance: strict
+      ? Math.round(Number(c.pointsBalance || 0) / 1000) * 1000
+      : (c.pointsBalance || 0),
     redemptionMode: c.redemptionMode || 'unknown',
     multipliers: c.multipliers || {},
     monthlyCaps: c.monthlyCaps || {},
+    transferPartners: Array.isArray(c.transferPartners) ? c.transferPartners.slice(0, 6) : [],
     welcomeBonusActive: Boolean(c.welcomeBonus?.active),
     welcomeBonusRemaining: c.welcomeBonus?.active
       ? Math.max(0, (Number(c.welcomeBonus.targetSpend) || 0) - (Number(c.welcomeBonus.spent) || 0))
@@ -168,44 +185,44 @@ function buildGroundingContext({ question, cards, transactions, offers, complete
     .map((o) => ({
       cardName: o.cardName,
       kind: o.kind,
-      title: o.title,
-      merchant: o.merchant || '',
+      title: strict && o.kind === 'merchant_offer' ? `${o.category || 'Merchant'} offer` : o.title,
+      merchant: strict ? '' : (o.merchant || ''),
       category: o.category || '',
       rewardAmount: o.rewardAmount,
       minSpend: o.minSpend || 0,
       expiresAt: o.expiresAt || null,
     }));
 
+  const intelBrief = formatIntelligenceForAi(intelligence, {
+    privacyMode: safePrivacyMode,
+    audit,
+    plan,
+    includeWorstTransactions: false,
+  });
+
   const groundingText = JSON.stringify({
     wallet: safeWallet,
     activeOffersAndCredits: safeOffers,
-    spendSummary: {
-      totalSpentUsd: audit.totalSpentUsd,
-      totalEarnedUsd: audit.totalEarnedUsd,
-      totalOptimalUsd: audit.totalOptimalUsd,
-      totalMissedUsd: audit.totalMissedUsd,
-      annualizedMissedUsd: audit.annualizedMissedUsd,
-      topHabitLeaks: audit.habitLeaks.slice(0, 5),
-      topCategories: audit.topCategories.slice(0, 6),
-    },
+    intelligenceBrief: intelBrief,
     recommendationForQuestion: quick.recommendation,
-    topCoachingPlanItems: plan.slice(0, 6),
   });
 
   return {
     quick,
     audit,
     plan,
+    intelligence,
     groundingText,
   };
 }
 
 const SYSTEM_INSTRUCTION = [
-  'You are RewardCoach, a concise, mathematically accurate credit card rewards optimizer and financial coaching assistant.',
-  'Always ground every number, multiplier, point valuation, offer credit, and card name strictly in the JSON context provided.',
-  'If the user has a transferable-currency card on auto_statement_credit or manual_cashback, explicitly warn them to disable it in their issuer portal and point out transfer partners.',
-  'Never ask for or invent card numbers, SSNs, or bank passwords.',
-  'Keep answers crisp, actionable, and formatted in clean Markdown.',
+  'You are RewardCoach, an elite, mathematically grounded credit card rewards strategist and behavioral spending coach.',
+  'Always analyze ALL relevant signals in the JSON intelligenceBrief before answering: spending persona, monthly trends, ticket-size distribution, weekday/weekend rhythm, recurring subscriptions, category return gaps, card utilization & fee ROI, ecosystem pooling synergies (e.g., Freedom -> Sapphire, Savor -> Venture, Double Cash -> Strata), points-redemption playbook, expiring credits/offers, and spend-matched wallet gap opportunities.',
+  'Ground every number, multiplier, point valuation, offer credit, and card name strictly in the JSON provided — never invent balances, fees, or unverified offers.',
+  'If a transferable-currency card is set to auto_statement_credit or manual_cashback, explicitly warn the user to turn it off and recommend specific transfer partners matching their spending persona.',
+  'When privacyMode is "strict", respect the anonymized labels (never guess real merchant names).',
+  'Never ask for card numbers, SSNs, or bank passwords. Give concrete, ranked, dollar-quantified recommendations in crisp Markdown.',
 ].join(' ');
 
 /**
@@ -217,6 +234,7 @@ export async function runCoachChat({
   apiKey = '',
   model = '',
   customBaseUrl = '',
+  privacyMode = 'balanced',
   cards = [],
   transactions = [],
   offers = [],
@@ -228,18 +246,23 @@ export async function runCoachChat({
   }
 
   const normalizedProvider = String(provider || 'builtin').trim().toLowerCase();
-  const { quick, audit, plan, groundingText } = buildGroundingContext({
+  const safePrivacyMode = privacyMode === 'strict' ? 'strict' : 'balanced';
+  const { quick, audit, plan, intelligence, groundingText } = buildGroundingContext({
     question: cleanQuestion,
     cards,
     transactions,
     offers,
     completedKeys,
+    privacyMode: safePrivacyMode,
   });
 
   const grounding = {
     intent: quick.intent,
+    privacyMode: safePrivacyMode,
+    persona: intelligence.persona,
     recommendation: quick.recommendation,
     coachingHighlights: plan.slice(0, 3),
+    ecosystemSynergies: intelligence.ecosystemSynergies,
     summary: {
       totalSpentUsd: audit.totalSpentUsd,
       totalMissedUsd: audit.totalMissedUsd,

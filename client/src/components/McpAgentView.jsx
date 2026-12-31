@@ -114,7 +114,7 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
     2
   );
 
-  const examplePrompt = "I'm going to dinner for $85, which card should I use?";
+  const examplePrompt = 'Analyze my spending style, subscriptions, points balances, and cards — give me your smartest recommendations to maximize rewards.';
   const activeTokens = tokens.filter((t) => !t.revoked);
 
   return (

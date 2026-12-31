@@ -111,6 +111,7 @@ export default function QuickAskCoach({
   const [showAllActions, setShowAllActions] = useState(false);
 
   const [selectedProvider, setSelectedProvider] = useState('builtin');
+  const [aiPrivacyMode, setAiPrivacyMode] = useState('balanced');
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [messages, setMessages] = useState([
@@ -306,6 +307,7 @@ export default function QuickAskCoach({
             provider: activeProvider,
             model: provCfg.model || undefined,
             apiKey: provCfg.apiKey,
+            privacyMode: aiPrivacyMode,
             customBaseUrl: activeProvider === 'custom' ? provCfg.baseUrl : undefined,
           }),
         });
@@ -821,7 +823,19 @@ export default function QuickAskCoach({
           <div className="panel-header">
             <h2 className="panel-title">Ask coach</h2>
             {unlockedProviders.length > 0 && (
-              <>
+              <div className="row" style={{ gap: 6 }}>
+                {activeProvider !== 'builtin' && (
+                  <select
+                    className="select select-compact"
+                    value={aiPrivacyMode}
+                    aria-label="AI privacy level"
+                    title="Balanced shares full spending signals; Strict hides merchant names and rounds amounts."
+                    onChange={(e) => setAiPrivacyMode(e.target.value)}
+                  >
+                    <option value="balanced">Full context</option>
+                    <option value="strict">Mask merchants</option>
+                  </select>
+                )}
                 <label htmlFor={providerId} className="sr-only">
                   Model
                 </label>
@@ -838,7 +852,7 @@ export default function QuickAskCoach({
                     </option>
                   ))}
                 </select>
-              </>
+              </div>
             )}
           </div>
 

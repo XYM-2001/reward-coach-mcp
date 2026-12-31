@@ -9,6 +9,10 @@ import {
   inferCategory,
   recommendCard,
 } from '../shared/rewardsEngine.js';
+import {
+  buildSpendingIntelligence,
+  formatIntelligenceForAi,
+} from '../shared/spendingIntelligence.js';
 
 async function loadOwnerData(ownerId, db = adminDb, need = {}) {
   const {
@@ -143,7 +147,7 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
 
   server.tool(
     'get_coaching_plan',
-    'Return prioritized credit card coaching recommendations (auto-statement-credit warnings, habit leaks, expiring offers/credits, welcome bonus pacing, monthly cap alerts, annual fee ROI).',
+    'Return prioritized credit card coaching recommendations (auto-statement-credit warnings, ecosystem pooling synergies, recurring subscription switches, habit leaks, expiring offers/credits, welcome bonus pacing, monthly cap alerts, annual fee ROI).',
     {
       includeCompleted: z.boolean().optional().default(false).describe('Include rules already marked completed/dismissed'),
     },
@@ -154,13 +158,53 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
         offers: true,
         actions: true,
       });
+      const audit = auditTransactions({ cards, transactions, offers });
       const plan = buildCoachingPlan({
         cards,
         transactions,
         offers,
         completedKeys: includeCompleted ? [] : completedKeys,
+        precomputedAudit: audit,
       });
-      return jsonContent({ count: plan.length, items: plan });
+      const intel = buildSpendingIntelligence({ cards, transactions, offers, audit });
+      return jsonContent({
+        count: plan.length,
+        persona: intel.persona,
+        ecosystemSynergies: intel.ecosystemSynergies,
+        redemptionPlaybook: intel.redemptionPlaybook,
+        items: plan,
+      });
+    },
+  );
+
+  server.tool(
+    'get_personal_intelligence_brief',
+    'Return a holistic personal rewards & spending intelligence brief for the user: consuming style persona, monthly trends, ticket-size distribution, weekday/weekend rhythm, category performance, recurring subscriptions, card utilization & net ROI, ecosystem pooling synergies, points-redemption playbook, top habit leaks, and top 3 spend-matched next-card opportunities. Supports privacyMode ("balanced" default or "strict" which anonymizes merchant names and rounds dollar totals).',
+    {
+      daysBack: z.number().int().positive().max(730).optional().describe('Optional lookback window in days'),
+      privacyMode: z.enum(['balanced', 'strict']).optional().default('balanced').describe('"balanced" gives full merchant/dollar coaching signals; "strict" masks merchant names, omits individual rows, and rounds dollar amounts.'),
+    },
+    async ({ daysBack, privacyMode = 'balanced' }) => {
+      const { cards, transactions, offers, completedKeys } = await loadOwnerData(ownerId, db, {
+        cards: true,
+        transactions: true,
+        offers: true,
+        actions: true,
+      });
+      const filtered = filterTransactionsByDays(transactions, daysBack);
+      const audit = auditTransactions({ cards, transactions: filtered, offers });
+      const plan = buildCoachingPlan({ cards, transactions: filtered, offers, completedKeys, precomputedAudit: audit });
+      const intel = buildSpendingIntelligence({ cards, transactions: filtered, offers, audit });
+      const brief = formatIntelligenceForAi(intel, {
+        privacyMode,
+        audit,
+        plan,
+        includeWorstTransactions: false,
+      });
+      return jsonContent({
+        activeOffersCount: offers.filter((o) => !o.status || o.status === 'active').length,
+        ...brief,
+      });
     },
   );
 
@@ -169,8 +213,9 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
     'Audit historical transactions comparing earned rewards on the card actually used versus the optimal card in the wallet.',
     {
       daysBack: z.number().int().positive().max(730).optional().describe('Optional lookback window in days'),
+      privacyMode: z.enum(['balanced', 'strict']).optional().default('balanced').describe('"strict" omits individual worstTransactions rows and rounds dollar totals.'),
     },
-    async ({ daysBack }) => {
+    async ({ daysBack, privacyMode = 'balanced' }) => {
       const { cards, transactions, offers } = await loadOwnerData(ownerId, db, {
         cards: true,
         transactions: true,
@@ -179,27 +224,34 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
       });
       const filtered = filterTransactionsByDays(transactions, daysBack);
       const audit = auditTransactions({ cards, transactions: filtered, offers });
-      return jsonContent({
+      const strict = privacyMode === 'strict';
+      const roundOut = (v) => (strict ? Math.round(Number(v || 0) / 10) * 10 : v);
+      const payload = {
+        privacyMode,
         transactionCount: audit.auditedTransactions.length,
-        totalSpentUsd: audit.totalSpentUsd,
-        totalEarnedUsd: audit.totalEarnedUsd,
-        totalOptimalUsd: audit.totalOptimalUsd,
-        totalMissedUsd: audit.totalMissedUsd,
-        annualizedMissedUsd: audit.annualizedMissedUsd,
-        worstTransactions: [...audit.auditedTransactions]
+        totalSpentUsd: roundOut(audit.totalSpentUsd),
+        totalEarnedUsd: roundOut(audit.totalEarnedUsd),
+        totalOptimalUsd: roundOut(audit.totalOptimalUsd),
+        totalMissedUsd: roundOut(audit.totalMissedUsd),
+        annualizedMissedUsd: roundOut(audit.annualizedMissedUsd),
+      };
+      if (!strict) {
+        payload.worstTransactions = [...audit.auditedTransactions]
           .sort((a, b) => b.missedValueUsd - a.missedValueUsd)
-          .slice(0, 15),
-      });
+          .slice(0, 15);
+      }
+      return jsonContent(payload);
     },
   );
 
   server.tool(
     'get_spending_behavior',
-    'Analyze top merchants, top categories, and repeated suboptimal card habit leaks from logged transactions.',
+    'Analyze spending style persona, monthly trends, recurring subscriptions, top merchants/categories, repeated card habit leaks, card utilization, ecosystem synergies, and spend-matched card gap opportunities.',
     {
       daysBack: z.number().int().positive().max(730).optional().describe('Optional lookback window in days'),
+      privacyMode: z.enum(['balanced', 'strict']).optional().default('balanced').describe('"strict" masks merchant names and rounds dollar amounts.'),
     },
-    async ({ daysBack }) => {
+    async ({ daysBack, privacyMode = 'balanced' }) => {
       const { cards, transactions, offers } = await loadOwnerData(ownerId, db, {
         cards: true,
         transactions: true,
@@ -208,13 +260,32 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
       });
       const filtered = filterTransactionsByDays(transactions, daysBack);
       const audit = auditTransactions({ cards, transactions: filtered, offers });
+      const intel = buildSpendingIntelligence({ cards, transactions: filtered, offers, audit });
+      const brief = formatIntelligenceForAi(intel, { privacyMode, audit, plan: [] });
       return jsonContent({
-        totalSpentUsd: audit.totalSpentUsd,
-        totalMissedUsd: audit.totalMissedUsd,
-        annualizedMissedUsd: audit.annualizedMissedUsd,
-        topMerchants: audit.topMerchants,
-        topCategories: audit.topCategories,
-        habitLeaks: audit.habitLeaks,
+        privacyMode,
+        totalSpentUsd: brief.spendTotals.totalSpentUsd,
+        totalMissedUsd: brief.spendTotals.totalMissedUsd,
+        annualizedMissedUsd: brief.spendTotals.annualizedMissedUsd,
+        persona: brief.persona,
+        cadenceAndTrends: brief.cadenceAndTrends,
+        topMerchants: privacyMode === 'strict' ? [] : audit.topMerchants,
+        topCategories: privacyMode === 'strict'
+          ? audit.topCategories.map((c) => ({
+              ...c,
+              spentUsd: Math.round(Number(c.spentUsd || 0) / 10) * 10,
+              earnedUsd: Math.round(Number(c.earnedUsd || 0) / 10) * 10,
+              optimalUsd: Math.round(Number(c.optimalUsd || 0) / 10) * 10,
+              missedUsd: Math.round(Number(c.missedUsd || 0) / 10) * 10,
+            }))
+          : audit.topCategories,
+        categoryProfile: brief.categoryProfile,
+        recurringSubscriptions: brief.recurringSubscriptions,
+        habitLeaks: brief.habitLeaks,
+        cardUtilization: brief.cardUtilization,
+        ecosystemSynergies: brief.ecosystemSynergies,
+        redemptionPlaybook: brief.redemptionPlaybook,
+        walletGapAnalysis: brief.walletGapAnalysis,
       });
     },
   );

@@ -847,7 +847,16 @@ export function createApp(deps = {}) {
   // Multi-provider coaching chat
   app.post('/api/coach/chat', requireUser, async (req, res) => {
     try {
-      const { question, message, provider = 'builtin', apiKey = '', model = '', customBaseUrl = '' } = req.body || {};
+      const {
+        question,
+        message,
+        provider = 'builtin',
+        apiKey = '',
+        model = '',
+        customBaseUrl = '',
+        privacyMode = 'balanced',
+      } = req.body || {};
+      const safePrivacyMode = privacyMode === 'strict' ? 'strict' : 'balanced';
       const { cards, transactions, offers, completedKeys } = await loadUserCollections(req.user.uid);
       const result = await runCoachChat({
         question: question ?? message,
@@ -855,6 +864,7 @@ export function createApp(deps = {}) {
         apiKey,
         model,
         customBaseUrl,
+        privacyMode: safePrivacyMode,
         cards,
         transactions,
         offers,

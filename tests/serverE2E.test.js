@@ -375,6 +375,7 @@ describe('HTTP server and Streamable HTTP MCP E2E', () => {
       'add_or_update_offer',
       'audit_missed_rewards',
       'get_coaching_plan',
+      'get_personal_intelligence_brief',
       'get_spending_behavior',
       'get_wallet_summary',
       'list_active_offers_and_credits',
@@ -406,6 +407,50 @@ describe('HTTP server and Streamable HTTP MCP E2E', () => {
     });
     const planPayload = JSON.parse(plan.json.result.content[0].text);
     assert.ok(planPayload.items.some((i) => i.category === 'redemption' && i.cardId === 'card-csp'));
+    assert.ok(planPayload.persona);
+    assert.ok(Array.isArray(planPayload.redemptionPlaybook));
+
+    const briefBalanced = await mcpCall(READ_TOKEN, {
+      jsonrpc: '2.0',
+      id: 41,
+      method: 'tools/call',
+      params: {
+        name: 'get_personal_intelligence_brief',
+        arguments: { privacyMode: 'balanced' },
+      },
+    });
+    assert.equal(briefBalanced.res.status, 200);
+    const briefBalancedPayload = JSON.parse(briefBalanced.json.result.content[0].text);
+    assert.equal(briefBalancedPayload.privacyMode, 'balanced');
+    assert.ok(briefBalancedPayload.cadenceAndTrends);
+    assert.ok(Array.isArray(briefBalancedPayload.cardUtilization));
+    assert.ok(Array.isArray(briefBalancedPayload.redemptionPlaybook));
+
+    const briefStrict = await mcpCall(READ_TOKEN, {
+      jsonrpc: '2.0',
+      id: 42,
+      method: 'tools/call',
+      params: {
+        name: 'get_personal_intelligence_brief',
+        arguments: { privacyMode: 'strict' },
+      },
+    });
+    const briefStrictText = briefStrict.json.result.content[0].text;
+    const briefStrictPayload = JSON.parse(briefStrictText);
+    assert.equal(briefStrictPayload.privacyMode, 'strict');
+    assert.ok(!briefStrictText.includes('Sweetgreen'));
+
+    const strictAudit = await mcpCall(READ_TOKEN, {
+      jsonrpc: '2.0',
+      id: 43,
+      method: 'tools/call',
+      params: {
+        name: 'audit_missed_rewards',
+        arguments: { privacyMode: 'strict' },
+      },
+    });
+    const strictAuditPayload = JSON.parse(strictAudit.json.result.content[0].text);
+    assert.equal(strictAuditPayload.worstTransactions, undefined);
 
     const deniedWrite = await mcpCall(READ_TOKEN, {
       jsonrpc: '2.0',
