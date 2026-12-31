@@ -697,6 +697,26 @@ export default function App() {
     [ensureAuthenticated, apiFetch, refreshBankConnections, showToast]
   );
 
+  const handleIdentifyCard = useCallback(
+    async (cardId, catalogId) => {
+      const authed = await ensureAuthenticated();
+      if (!authed || !cardId || !catalogId) return false;
+      try {
+        const res = await apiFetch(`/api/cards/${encodeURIComponent(cardId)}/identify`, {
+          method: 'POST',
+          body: JSON.stringify({ catalogId }),
+        });
+        await refreshBankConnections();
+        showToast(`Updated to ${res?.cardName || 'selected card'} — earn rates are now active.`);
+        return true;
+      } catch (err) {
+        showToast(err?.message || 'Could not update card details.', 'error');
+        return false;
+      }
+    },
+    [ensureAuthenticated, apiFetch, refreshBankConnections, showToast]
+  );
+
   const completePlaidConnect = useCallback(
     async (publicToken, metadata) => {
       setBankBusy(true);
@@ -712,12 +732,21 @@ export default function App() {
         });
         await refreshBankConnections();
         const bankName = res?.connection?.institutionName || metadata?.institution?.name || 'your bank';
-        if (res?.syncPending) {
+        if (res?.unidentifiedCardsCount > 0) {
+          showToast(
+            `Connected ${bankName} — your bank sent a generic card name. Pick the exact card under Cards.`
+          );
+        } else if (res?.syncPending) {
           showToast(`Connected ${bankName} — tap Sync now in a moment as transactions finish loading.`);
         } else {
           const parts = [];
           if (res?.addedCardsCount > 0) {
             parts.push(`added ${res.addedCardsCount} ${res.addedCardsCount === 1 ? 'card' : 'cards'}`);
+          }
+          if (res?.upgradedCardsCount > 0) {
+            parts.push(
+              `identified ${res.upgradedCardsCount} ${res.upgradedCardsCount === 1 ? 'card' : 'cards'}`
+            );
           }
           if (res?.syncedCount > 0) {
             parts.push(`synced ${res.syncedCount} ${res.syncedCount === 1 ? 'purchase' : 'purchases'}`);
@@ -832,13 +861,21 @@ export default function App() {
           showToast('One or more banks need you to sign in again.', 'error');
         } else if (res?.syncPending) {
           showToast('Transactions are still preparing. Try syncing again shortly.');
+        } else if (res?.unidentifiedCardsCount > 0) {
+          showToast(
+            'Your bank sent a generic card name. Pick the exact card under Cards to enable earn rates.'
+          );
         } else {
           const synced = Number(res?.syncedCount || 0);
-          showToast(
-            synced > 0
-              ? `Synced ${synced} new ${synced === 1 ? 'purchase' : 'purchases'}.`
-              : 'Already up to date.'
-          );
+          const upgraded = Number(res?.upgradedCardsCount || 0);
+          const parts = [];
+          if (upgraded > 0) {
+            parts.push(`identified ${upgraded} ${upgraded === 1 ? 'card' : 'cards'}`);
+          }
+          if (synced > 0) {
+            parts.push(`synced ${synced} new ${synced === 1 ? 'purchase' : 'purchases'}`);
+          }
+          showToast(parts.length ? `${parts[0][0].toUpperCase()}${parts.join(' and ').slice(1)}.` : 'Already up to date.');
         }
         return true;
       } catch (err) {
@@ -1304,6 +1341,7 @@ export default function App() {
                 onUpdateRedemptionMode={handleUpdateRedemptionMode}
                 onDeleteCard={handleDeleteCard}
                 onMergeCards={handleMergeCards}
+                onIdentifyCard={handleIdentifyCard}
                 onSeedCredits={handleSeedCredits}
               />
             )}

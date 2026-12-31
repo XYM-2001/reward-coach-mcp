@@ -295,6 +295,31 @@ export async function exchangePlaidPublicToken({ clientId, secret, env = 'produc
   };
 }
 
+export async function getPlaidAccounts({ clientId, secret, env = 'production', accessToken }) {
+  const { cid, sec } = validatePlaidCreds(clientId, secret);
+  const token = String(accessToken || '').trim();
+  if (!token) throw new Error('Plaid accessToken is required.');
+
+  const data = await plaidPost(env, '/accounts/get', {
+    client_id: cid,
+    secret: sec,
+    access_token: token,
+  });
+
+  const accounts = (Array.isArray(data?.accounts) ? data.accounts : [])
+    .filter((acct) => acct?.account_id)
+    .map((acct) => ({
+      id: acct.account_id,
+      name: acct.name || acct.official_name || 'Account',
+      officialName: acct.official_name || '',
+      mask: acct.mask || '',
+      type: acct.type || '',
+      subtype: acct.subtype || '',
+    }));
+
+  return { accounts };
+}
+
 const SKIPPED_NON_CREDIT_TYPES = new Set(['depository', 'loan', 'investment']);
 
 export async function syncPlaidTransactions({ clientId, secret, env = 'production', accessToken, cursor }) {

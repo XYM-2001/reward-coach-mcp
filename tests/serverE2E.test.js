@@ -1163,4 +1163,299 @@ describe('Bank token crypto, card matcher, and 1-click Plaid Link endpoints', ()
       await new Promise((resolve) => srv.close(resolve));
     }
   });
+
+  it('matches abbreviations/short codes, detects fallback cards, and auto-upgrades when official_name arrives', async () => {
+    const {
+      isUnidentifiedFallbackCard,
+      matchCatalogCard,
+    } = await import('../src/shared/cardMatcher.js');
+    const { reconcileBankAccountsWithWallet } = await import('../src/server/bankCardMatcher.js');
+
+    assert.equal(matchCatalogCard('Chase', 'FREEDOM UNLMTD')?.catalogId, 'chase-freedom-unlimited');
+    assert.equal(matchCatalogCard('Chase', 'CFU')?.catalogId, 'chase-freedom-unlimited');
+    assert.equal(matchCatalogCard('American Express', 'BCE')?.catalogId, 'amex-blue-cash-everyday');
+    assert.equal(matchCatalogCard('Chase', 'CREDIT CARD'), null);
+
+    // Fallback detection: true for generic Plaid fallback, false for custom/catalog cards
+    assert.equal(
+      isUnidentifiedFallbackCard({
+        name: 'CREDIT CARD',
+        issuer: 'Chase',
+        network: '',
+        annualFee: 0,
+        redemptionMode: 'undecided',
+        multipliers: { other: 1 },
+        transferPartners: [],
+      }),
+      true
+    );
+    assert.equal(
+      isUnidentifiedFallbackCard({
+        name: 'Chase Freedom Unlimited',
+        issuer: 'Chase',
+        network: 'Visa',
+        annualFee: 0,
+        redemptionMode: 'manual_cashback',
+        multipliers: { dining: 3, drugstores: 3, other: 1.5 },
+        transferPartners: [],
+      }),
+      false
+    );
+    assert.equal(
+      isUnidentifiedFallbackCard({
+        name: 'Local Credit Union Rewards',
+        issuer: 'Local Credit Union',
+        network: 'Visa',
+        annualFee: 0,
+        redemptionMode: 'manual_cashback',
+        multipliers: { dining: 2, other: 1 },
+        transferPartners: [],
+      }),
+      false
+    );
+
+    // Auto-upgrade existing generic fallback card when official_name arrives on sync
+    const dbUpgrade = createMockDb({
+      cards: {
+        'fallback-cfu': {
+          ownerId: OWNER_UID,
+          name: 'CREDIT CARD',
+          issuer: 'Chase',
+          network: '',
+          last4: '4321',
+          annualFee: 0,
+          rewardCurrency: 'Points',
+          pointValueCents: 1,
+          pointsBalance: 12000,
+          redemptionMode: 'undecided',
+          multipliers: { other: 1 },
+          monthlyCaps: {},
+          welcomeBonus: { active: false },
+          transferPartners: [],
+          notes: 'Keep my note',
+        },
+      },
+    });
+    const rec = await reconcileBankAccountsWithWallet({
+      db: dbUpgrade,
+      uid: OWNER_UID,
+      institutionName: 'Chase',
+      bankAccounts: [
+        {
+          id: 'acct-cfu',
+          name: 'CREDIT CARD',
+          officialName: 'Chase Freedom Unlimited',
+          mask: '4321',
+          type: 'credit',
+        },
+      ],
+      existingCards: [{ id: 'fallback-cfu', ...dbUpgrade.store.cards.get('fallback-cfu') }],
+      existingOffers: [],
+    });
+    assert.equal(rec.addedCardsCount, 0);
+    assert.equal(rec.upgradedCardsCount, 1);
+    assert.equal(rec.unidentifiedCardsCount, 0);
+    assert.deepEqual(rec.upgradedCards, [
+      { cardId: 'fallback-cfu', cardName: 'Chase Freedom Unlimited' },
+    ]);
+    const upgraded = dbUpgrade.store.cards.get('fallback-cfu');
+    assert.equal(upgraded.name, 'Chase Freedom Unlimited');
+    assert.equal(upgraded.multipliers.other, 1.5);
+    assert.equal(upgraded.multipliers.dining, 3);
+    assert.equal(upgraded.pointsBalance, 12000);
+    assert.equal(upgraded.notes, 'Keep my note');
+    assert.equal(upgraded.last4, '4321');
+  });
+
+  it('calls getPlaidAccounts during PRODUCT_NOT_READY on connect and supports POST /api/cards/:cardId/identify', async () => {
+    let accountsGetCalled = 0;
+    const mockDb = createMockDb({
+      cards: {
+        'card-generic': {
+          ownerId: OWNER_UID,
+          name: 'CREDIT CARD',
+          issuer: 'Chase',
+          network: '',
+          last4: '5555',
+          annualFee: 0,
+          rewardCurrency: 'Points',
+          pointValueCents: 1,
+          pointsBalance: 8500,
+          redemptionMode: 'undecided',
+          multipliers: { other: 1 },
+          monthlyCaps: {},
+          welcomeBonus: { active: false },
+          transferPartners: [],
+          notes: 'User custom note',
+        },
+        'card-other': {
+          ownerId: OTHER_UID,
+          name: 'CREDIT CARD',
+          issuer: 'Chase',
+          last4: '7777',
+          multipliers: { other: 1 },
+        },
+        'card-for-credits': {
+          ownerId: OWNER_UID,
+          name: 'Chase Credit Card',
+          issuer: 'Chase',
+          network: '',
+          last4: '6666',
+          annualFee: 0,
+          rewardCurrency: 'Points',
+          pointValueCents: 1,
+          pointsBalance: 0,
+          redemptionMode: 'undecided',
+          multipliers: { other: 1 },
+          monthlyCaps: {},
+          welcomeBonus: { active: false },
+          transferPartners: [],
+          notes: '',
+        },
+      },
+      transactions: {
+        tx_gen: {
+          ownerId: OWNER_UID,
+          cardId: 'card-generic',
+          cardName: 'CREDIT CARD',
+          optimalCardId: 'card-generic',
+          optimalCardName: 'CREDIT CARD',
+          merchant: 'Corner Cafe',
+          amount: 14,
+        },
+      },
+      bankConnections: {
+        conn_chase: {
+          ownerId: OWNER_UID,
+          institutionName: 'Chase',
+          accountCardMap: { acct_gen: 'card-generic' },
+          accounts: [
+            { id: 'acct_gen', name: 'CREDIT CARD', mask: '5555', cardId: 'card-generic', cardName: 'CREDIT CARD' },
+          ],
+        },
+      },
+    });
+
+    const app = createApp({
+      db: mockDb,
+      plaidConfig: {
+        clientId: 'cid',
+        secret: 'sec',
+        env: 'production',
+        encryptionSecret: 'enc-key',
+      },
+      plaid: {
+        async exchangePlaidPublicToken() {
+          return { accessToken: 'access-chase-pnr', itemId: 'item-pnr' };
+        },
+        async syncPlaidTransactions() {
+          const err = new Error('PRODUCT_NOT_READY');
+          err.plaidCode = 'PRODUCT_NOT_READY';
+          throw err;
+        },
+        async getPlaidAccounts() {
+          accountsGetCalled += 1;
+          return {
+            accounts: [
+              {
+                id: 'acct-cfu-pnr',
+                name: 'CREDIT CARD',
+                officialName: 'Chase Freedom Unlimited',
+                mask: '9012',
+                type: 'credit',
+                subtype: 'credit card',
+              },
+            ],
+          };
+        },
+      },
+      requireFirebaseUser: (req, res, next) => {
+        if (req.headers.authorization === 'Bearer owner') {
+          req.user = { uid: OWNER_UID };
+          return next();
+        }
+        return res.status(401).json({ error: 'Unauthorized' });
+      },
+    });
+
+    const srv = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      // 1. Connect during PRODUCT_NOT_READY enriches account via /accounts/get
+      const connectRes = await fetch(`${url}/api/bank/connect`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          publicToken: 'pub-pnr',
+          institutionId: 'ins_56',
+          institutionName: 'Chase',
+          accounts: [{ id: 'acct-cfu-pnr', name: 'CREDIT CARD', mask: '9012', type: 'credit', subtype: 'credit card' }],
+        }),
+      });
+      assert.equal(connectRes.status, 201);
+      assert.equal(accountsGetCalled, 1);
+      const connectBody = await connectRes.json();
+      assert.equal(connectBody.syncPending, true);
+      assert.equal(connectBody.addedCardsCount, 1);
+      assert.equal(connectBody.unidentifiedCardsCount, 0);
+      assert.equal(connectBody.connection.accounts[0].cardName, 'Chase Freedom Unlimited');
+
+      // 2. Identify validation: 400 on unknown catalogId, 404 on cross-user card
+      const badCat = await fetch(`${url}/api/cards/card-generic/identify`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ catalogId: 'nonexistent-card' }),
+      });
+      assert.equal(badCat.status, 400);
+
+      const crossUser = await fetch(`${url}/api/cards/card-other/identify`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ catalogId: 'chase-freedom-unlimited' }),
+      });
+      assert.equal(crossUser.status, 404);
+
+      // 3. Identify owner's generic Chase card -> Chase Freedom Unlimited
+      const idRes = await fetch(`${url}/api/cards/card-generic/identify`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ catalogId: 'chase-freedom-unlimited' }),
+      });
+      assert.equal(idRes.status, 200);
+      const idBody = await idRes.json();
+      assert.equal(idBody.ok, true);
+      assert.equal(idBody.cardName, 'Chase Freedom Unlimited');
+      assert.equal(idBody.updatedTransactions, 1);
+      assert.equal(idBody.updatedConnections, 1);
+
+      const updatedCard = mockDb.store.cards.get('card-generic');
+      assert.equal(updatedCard.name, 'Chase Freedom Unlimited');
+      assert.equal(updatedCard.last4, '5555');
+      assert.equal(updatedCard.pointsBalance, 8500);
+      assert.equal(updatedCard.notes, 'User custom note');
+      assert.equal(updatedCard.multipliers.other, 1.5);
+      assert.equal(updatedCard.multipliers.dining, 3);
+      assert.equal(mockDb.store.transactions.get('tx_gen').cardName, 'Chase Freedom Unlimited');
+      assert.equal(mockDb.store.transactions.get('tx_gen').optimalCardName, 'Chase Freedom Unlimited');
+      assert.equal(mockDb.store.bankConnections.get('conn_chase').accounts[0].cardName, 'Chase Freedom Unlimited');
+
+      // 4. Identify card with builtInCredits (Chase Sapphire Preferred) seeds credits
+      const cspRes = await fetch(`${url}/api/cards/card-for-credits/identify`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ catalogId: 'chase-sapphire-preferred' }),
+      });
+      assert.equal(cspRes.status, 200);
+      const cspBody = await cspRes.json();
+      assert.equal(cspBody.cardName, 'Chase Sapphire Preferred');
+      assert.ok(cspBody.addedCreditsCount >= 1);
+      const seededOffers = [...mockDb.store.offers.values()].filter((o) => o.cardId === 'card-for-credits');
+      assert.ok(seededOffers.length >= 1);
+      assert.equal(Object.keys(seededOffers[0]).length, 17);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
 });

@@ -92,9 +92,38 @@ export function normalizeCardText(raw) {
     .replace(/\bu\.s\.\s*bank\b/g, 'us bank')
     .replace(/[®™©]/g, '')
     .replace(/[^a-z0-9+]+/g, ' ')
+    .replace(/\b(?:unlmtd|unlim|unl)\b/g, 'unlimited')
+    .replace(/\b(?:pref|prfd)\b/g, 'preferred')
+    .replace(/\b(?:res|rsrv)\b/g, 'reserve')
+    .replace(/\bflx\b/g, 'flex')
+    .replace(/\bplat\b/g, 'platinum')
+    .replace(/\b(?:evryday|every\s+day)\b/g, 'everyday')
+    .replace(/\bdoublecash\b/g, 'double cash')
+    .replace(/\bcustomcash\b/g, 'custom cash')
+    .replace(/\bactivecash\b/g, 'active cash')
+    .replace(/\bventurex\b/g, 'venture x')
     .replace(/\b\d{3,}\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function expandIssuerShortCodes(normText, issuerAliases = []) {
+  let out = normText;
+  if (!out) return out;
+  if (issuerAliases.includes('chase')) {
+    out = out
+      .replace(/\bcfu\b/g, 'freedom unlimited')
+      .replace(/\bcff\b/g, 'freedom flex')
+      .replace(/\bcsp\b/g, 'sapphire preferred')
+      .replace(/\bcsr\b/g, 'sapphire reserve')
+      .replace(/\bcibp\b/g, 'ink business preferred');
+  }
+  if (issuerAliases.includes('amex')) {
+    out = out
+      .replace(/\bbcp\b/g, 'blue cash preferred')
+      .replace(/\bbce\b/g, 'blue cash everyday');
+  }
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 export function cleanLast4(raw) {
@@ -182,15 +211,16 @@ export function isGenericCardName(name, issuer = '') {
  */
 export function matchCatalogCard(institutionName, accountName, officialName = '') {
   const normInst = normalizeCardText(institutionName);
-  const normAcct = normalizeCardText(accountName);
-  const normOfficial = normalizeCardText(officialName);
+  const issuerAliases = resolveEffectiveIssuerAliases(institutionName, accountName, officialName);
+  const normAcct = expandIssuerShortCodes(normalizeCardText(accountName), issuerAliases);
+  const normOfficial = expandIssuerShortCodes(normalizeCardText(officialName), issuerAliases);
   const combined = `${normInst} ${normAcct} ${normOfficial}`.trim();
   if (!combined) return null;
 
   const combinedTokens = new Set(combined.split(' ').filter(Boolean));
   const nameDistinctive = new Set([
-    ...distinctiveTokens(accountName),
-    ...distinctiveTokens(officialName),
+    ...distinctiveTokens(normAcct),
+    ...distinctiveTokens(normOfficial),
   ]);
 
   let best = null;
@@ -467,4 +497,29 @@ export function findDuplicateCardPairs(cards = []) {
     }
   }
   return pairs.sort((x, y) => y.score - x.score);
+}
+
+/**
+ * Returns true when a card still has only default fallback earn rates (empty or <=1x other).
+ */
+export function isDefaultFallbackMultipliers(multipliers) {
+  if (!multipliers || typeof multipliers !== 'object') return true;
+  const keys = Object.keys(multipliers);
+  return keys.length === 0 || (keys.length === 1 && keys[0] === 'other' && Number(multipliers.other) <= 1);
+}
+
+/**
+ * Returns true when a card looks like an unidentified bank-imported fallback card
+ * (e.g., Chase "CREDIT CARD" with default 1x terms and no catalog match).
+ */
+export function isUnidentifiedFallbackCard(card) {
+  if (!card || typeof card !== 'object') return false;
+  if (matchCatalogCard(card.issuer, card.name)) return false;
+  if (!isDefaultFallbackMultipliers(card.multipliers)) return false;
+  if (Number(card.annualFee) !== 0) return false;
+  if (Array.isArray(card.transferPartners) && card.transferPartners.length > 0) return false;
+  const isGeneric = isGenericCardName(card.name, card.issuer);
+  const missingNetworkAndMode =
+    !String(card.network || '').trim() && (card.redemptionMode || 'undecided') === 'undecided';
+  return isGeneric || missingNetworkAndMode;
 }

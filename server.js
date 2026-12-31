@@ -15,15 +15,21 @@ import {
   claimSimplefinToken,
   createPlaidLinkToken,
   exchangePlaidPublicToken,
+  getPlaidAccounts,
   removePlaidItem,
   syncPlaidTransactions,
   syncSimplefinTransactions,
 } from './src/server/bankAdapters.js';
 import { decryptBankSecret, encryptBankSecret } from './src/server/bankTokenCrypto.js';
-import { reconcileBankAccountsWithWallet } from './src/server/bankCardMatcher.js';
+import {
+  buildCatalogUpgradePatch,
+  buildMissingCatalogCreditOps,
+  reconcileBankAccountsWithWallet,
+} from './src/server/bankCardMatcher.js';
+import { isGenericCardName } from './src/shared/cardMatcher.js';
 import { runCoachChat } from './src/server/llmRouter.js';
 import { handleMcpRequest } from './src/server/mcpServer.js';
-import { auditTransactions } from './src/shared/rewardsEngine.js';
+import { CARD_CATALOG, auditTransactions } from './src/shared/rewardsEngine.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,6 +43,9 @@ export function createApp(deps = {}) {
   const plaid = {
     createPlaidLinkToken: deps.plaid?.createPlaidLinkToken || createPlaidLinkToken,
     exchangePlaidPublicToken: deps.plaid?.exchangePlaidPublicToken || exchangePlaidPublicToken,
+    getPlaidAccounts:
+      deps.plaid?.getPlaidAccounts
+      || (deps.plaid ? async () => ({ accounts: [] }) : getPlaidAccounts),
     syncPlaidTransactions: deps.plaid?.syncPlaidTransactions || syncPlaidTransactions,
     removePlaidItem: deps.plaid?.removePlaidItem || removePlaidItem,
   };
@@ -170,22 +179,80 @@ export function createApp(deps = {}) {
     };
   }
 
-  function mergeBankAccounts(metadataAccounts = [], syncAccounts = []) {
+  function mergeBankAccounts(...lists) {
     const byId = new Map();
-    for (const raw of [...(Array.isArray(metadataAccounts) ? metadataAccounts : []), ...(Array.isArray(syncAccounts) ? syncAccounts : [])]) {
-      const id = String(raw?.id || raw?.account_id || '').trim();
-      if (!id) continue;
-      const prev = byId.get(id) || {};
-      byId.set(id, {
-        id,
-        name: String(raw?.name || raw?.official_name || raw?.officialName || prev.name || 'Account').trim(),
-        officialName: String(raw?.official_name || raw?.officialName || prev.officialName || '').trim(),
-        mask: String(raw?.mask || prev.mask || '').trim(),
-        type: String(raw?.type || prev.type || '').trim(),
-        subtype: String(raw?.subtype || prev.subtype || '').trim(),
-      });
+    for (const list of lists) {
+      if (!Array.isArray(list)) continue;
+      for (const raw of list) {
+        const id = String(raw?.id || raw?.account_id || '').trim();
+        if (!id) continue;
+        const prev = byId.get(id) || {};
+        const incomingName = String(raw?.name || raw?.official_name || raw?.officialName || '').trim();
+        const prevName = String(prev.name || '').trim();
+        let name = incomingName || prevName || 'Account';
+        if (prevName && incomingName && !isGenericCardName(prevName) && isGenericCardName(incomingName)) {
+          name = prevName;
+        }
+        byId.set(id, {
+          id,
+          name,
+          officialName: String(raw?.official_name || raw?.officialName || prev.officialName || '').trim(),
+          mask: String(raw?.mask || prev.mask || '').trim(),
+          type: String(raw?.type || prev.type || '').trim(),
+          subtype: String(raw?.subtype || prev.subtype || '').trim(),
+        });
+      }
     }
     return [...byId.values()];
+  }
+
+  function shouldFetchPlaidAccounts(accounts = [], institutionName = '') {
+    const creditAccounts = (Array.isArray(accounts) ? accounts : []).filter((a) => {
+      const t = String(a?.type || '').toLowerCase();
+      const s = String(a?.subtype || '').toLowerCase();
+      return t === 'credit' || s === 'credit card' || !t;
+    });
+    if (creditAccounts.length === 0) return true;
+    return creditAccounts.some(
+      (a) => !String(a?.officialName || '').trim() && isGenericCardName(a?.name, institutionName)
+    );
+  }
+
+  async function syncCardNamesOnTransactions(uid, cardUpdates = []) {
+    if (!Array.isArray(cardUpdates) || cardUpdates.length === 0) return 0;
+    const nameById = new Map(cardUpdates.map((u) => [u.cardId, String(u.cardName || '').trim().slice(0, 100)]));
+    const txsSnap = await db.collection('transactions').where('ownerId', '==', uid).get();
+    const ops = [];
+    let updatedTransactions = 0;
+    for (const docSnap of txsSnap.docs) {
+      const tx = docSnap.data() || {};
+      const patch = {};
+      if (tx.cardId && nameById.has(tx.cardId)) {
+        const nextName = nameById.get(tx.cardId);
+        if (nextName && tx.cardName !== nextName) {
+          patch.cardName = nextName;
+          updatedTransactions += 1;
+        }
+      }
+      if (tx.optimalCardId && nameById.has(tx.optimalCardId)) {
+        const nextOpt = nameById.get(tx.optimalCardId);
+        if (nextOpt && tx.optimalCardName !== nextOpt) {
+          patch.optimalCardName = nextOpt;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        ops.push({ ref: db.collection('transactions').doc(docSnap.id), data: patch });
+      }
+    }
+    const chunkSize = 400;
+    for (let i = 0; i < ops.length; i += chunkSize) {
+      const batch = db.batch();
+      for (const op of ops.slice(i, i + chunkSize)) {
+        batch.update(op.ref, op.data);
+      }
+      await batch.commit();
+    }
+    return updatedTransactions;
   }
 
   async function importNormalizedTransactions({
@@ -592,7 +659,23 @@ export function createApp(deps = {}) {
         }
       }
 
-      const mergedAccounts = mergeBankAccounts(metadataAccounts, syncAccounts);
+      const prelimAccounts = mergeBankAccounts(metadataAccounts, syncAccounts);
+      let fetchedAccounts = [];
+      if (syncAccounts.length === 0 || shouldFetchPlaidAccounts(prelimAccounts, institutionName)) {
+        try {
+          const acctRes = await plaid.getPlaidAccounts({
+            clientId: plaidCfg.clientId,
+            secret: plaidCfg.secret,
+            env: plaidCfg.env,
+            accessToken,
+          });
+          fetchedAccounts = Array.isArray(acctRes?.accounts) ? acctRes.accounts : [];
+        } catch (acctErr) {
+          console.warn('[POST /api/bank/connect /accounts/get]', acctErr?.plaidCode || acctErr?.name || 'error');
+        }
+      }
+
+      const mergedAccounts = mergeBankAccounts(metadataAccounts, fetchedAccounts, syncAccounts);
       const { cards: existingCards, offers: existingOffers } = await loadUserCollections(req.user.uid, {
         cards: true,
         transactions: false,
@@ -608,6 +691,10 @@ export function createApp(deps = {}) {
         existingCards,
         existingOffers,
       });
+
+      if (reconciled.upgradedCards.length > 0) {
+        await syncCardNamesOnTransactions(req.user.uid, reconciled.upgradedCards);
+      }
 
       const encryptedToken = encryptBankSecret(accessToken, plaidCfg.encryptionSecret);
       const nowIso = new Date().toISOString();
@@ -661,6 +748,8 @@ export function createApp(deps = {}) {
       return res.status(201).json({
         connection: sanitizeBankConnection(connId, connRecord),
         addedCardsCount: reconciled.addedCardsCount,
+        upgradedCardsCount: reconciled.upgradedCardsCount,
+        unidentifiedCardsCount: reconciled.unidentifiedCardsCount,
         addedCreditsCount: reconciled.addedCreditsCount,
         syncedCount: imported.syncedCount,
         skippedCount: imported.skippedCount,
@@ -704,6 +793,8 @@ export function createApp(deps = {}) {
       let totalSynced = 0;
       let totalSkipped = 0;
       let totalAddedCards = 0;
+      let totalUpgradedCards = 0;
+      let totalUnidentifiedCards = 0;
       let totalAddedCredits = 0;
       let syncPending = false;
       let needsReauth = false;
@@ -746,7 +837,23 @@ export function createApp(deps = {}) {
           throw syncErr;
         }
 
-        const mergedAccounts = mergeBankAccounts(data.accounts, synced.accounts);
+        const prelimAccounts = mergeBankAccounts(data.accounts, synced.accounts);
+        let fetchedAccounts = [];
+        if (shouldFetchPlaidAccounts(prelimAccounts, data.institutionName || '')) {
+          try {
+            const acctRes = await plaid.getPlaidAccounts({
+              clientId: plaidCfg.clientId,
+              secret: plaidCfg.secret,
+              env: plaidCfg.env,
+              accessToken,
+            });
+            fetchedAccounts = Array.isArray(acctRes?.accounts) ? acctRes.accounts : [];
+          } catch (acctErr) {
+            console.warn('[POST /api/bank/sync /accounts/get]', acctErr?.plaidCode || acctErr?.name || 'error');
+          }
+        }
+
+        const mergedAccounts = mergeBankAccounts(data.accounts, fetchedAccounts, synced.accounts);
         const { cards: existingCards, offers: existingOffers } = await loadUserCollections(req.user.uid, {
           cards: true,
           transactions: false,
@@ -761,6 +868,10 @@ export function createApp(deps = {}) {
           existingCards,
           existingOffers,
         });
+
+        if (reconciled.upgradedCards.length > 0) {
+          await syncCardNamesOnTransactions(req.user.uid, reconciled.upgradedCards);
+        }
 
         const nextMap = { ...(data.accountCardMap || {}), ...reconciled.accountCardMap };
         const imported = await importNormalizedTransactions({
@@ -783,6 +894,8 @@ export function createApp(deps = {}) {
         totalSynced += imported.syncedCount;
         totalSkipped += imported.skippedCount;
         totalAddedCards += reconciled.addedCardsCount;
+        totalUpgradedCards += reconciled.upgradedCardsCount;
+        totalUnidentifiedCards += reconciled.unidentifiedCardsCount;
         totalAddedCredits += reconciled.addedCreditsCount;
         lastSummary = imported.summary;
       }
@@ -800,6 +913,8 @@ export function createApp(deps = {}) {
         syncedCount: totalSynced,
         skippedCount: totalSkipped,
         addedCardsCount: totalAddedCards,
+        upgradedCardsCount: totalUpgradedCards,
+        unidentifiedCardsCount: totalUnidentifiedCards,
         addedCreditsCount: totalAddedCredits,
         syncPending,
         needsReauth,
@@ -1022,6 +1137,130 @@ export function createApp(deps = {}) {
     } catch (err) {
       console.error('[POST /api/cards/merge]', err?.code || err?.name || 'error');
       return res.status(500).json({ error: 'Failed to merge duplicate cards.' });
+    }
+  });
+
+  // Identify a generic bank-imported card using CARD_CATALOG (updates txs, offers, and bankConnections)
+  app.post('/api/cards/:cardId/identify', requireUser, async (req, res) => {
+    const cardId = String(req.params.cardId || '').trim();
+    const catalogId = String(req.body?.catalogId || '').trim();
+    if (!cardId) {
+      return res.status(400).json({ error: 'Card ID is required.' });
+    }
+    const catCard = CARD_CATALOG.find((c) => c.catalogId === catalogId);
+    if (!catCard) {
+      return res.status(400).json({ error: 'Valid catalog card selection is required.' });
+    }
+
+    try {
+      const cardRef = db.collection('cards').doc(cardId);
+      const cardSnap = await cardRef.get();
+      if (!cardSnap.exists || cardSnap.data()?.ownerId !== req.user.uid) {
+        return res.status(404).json({ error: 'Card not found.' });
+      }
+
+      const cardData = cardSnap.data() || {};
+      const nowTs = Timestamp.now();
+      const yearEnd = `${new Date().getFullYear()}-12-31`;
+      const upgradePatch = buildCatalogUpgradePatch(cardData, catCard, nowTs);
+      const finalCardName = upgradePatch.name;
+
+      const [txsSnap, offersSnap, connsSnap] = await Promise.all([
+        db.collection('transactions').where('ownerId', '==', req.user.uid).get(),
+        db.collection('offers').where('ownerId', '==', req.user.uid).get(),
+        db.collection('bankConnections').where('ownerId', '==', req.user.uid).get(),
+      ]);
+
+      const ops = [{ type: 'update', ref: cardRef, data: upgradePatch }];
+
+      let updatedTransactions = 0;
+      for (const docSnap of txsSnap.docs) {
+        const tx = docSnap.data() || {};
+        const txPatch = {};
+        if (tx.cardId === cardId && tx.cardName !== finalCardName) {
+          txPatch.cardName = finalCardName;
+          updatedTransactions += 1;
+        }
+        if (tx.optimalCardId === cardId && tx.optimalCardName !== finalCardName) {
+          txPatch.optimalCardName = finalCardName;
+        }
+        if (Object.keys(txPatch).length > 0) {
+          ops.push({ type: 'update', ref: db.collection('transactions').doc(docSnap.id), data: txPatch });
+        }
+      }
+
+      const existingOfferKeys = new Set();
+      for (const docSnap of offersSnap.docs) {
+        const offer = docSnap.data() || {};
+        if (offer.cardId !== cardId) continue;
+        const titleKey = String(offer.title || '').trim().toLowerCase();
+        if (titleKey) existingOfferKeys.add(`${cardId}::${titleKey}`);
+        if (offer.cardName !== finalCardName) {
+          ops.push({
+            type: 'update',
+            ref: db.collection('offers').doc(docSnap.id),
+            data: { cardName: finalCardName, updatedAt: nowTs },
+          });
+        }
+      }
+
+      const creditRes = buildMissingCatalogCreditOps({
+        db,
+        uid: req.user.uid,
+        cardId,
+        cardName: finalCardName,
+        catCard,
+        existingOfferKeys,
+        nowTs,
+        yearEnd,
+      });
+      ops.push(...creditRes.ops);
+
+      const nowIso = new Date().toISOString();
+      let updatedConnections = 0;
+      for (const docSnap of connsSnap.docs) {
+        const conn = docSnap.data() || {};
+        const prevAccounts = Array.isArray(conn.accounts) ? conn.accounts : [];
+        let changed = false;
+        const nextAccounts = prevAccounts.map((acct) => {
+          if (acct?.cardId === cardId && acct?.cardName !== finalCardName) {
+            changed = true;
+            return { ...acct, cardName: finalCardName };
+          }
+          return acct;
+        });
+        if (changed) {
+          ops.push({
+            type: 'update',
+            ref: db.collection('bankConnections').doc(docSnap.id),
+            data: { accounts: nextAccounts, updatedAt: nowIso },
+          });
+          updatedConnections += 1;
+        }
+      }
+
+      const chunkSize = 400;
+      for (let i = 0; i < ops.length; i += chunkSize) {
+        const batch = db.batch();
+        for (const op of ops.slice(i, i + chunkSize)) {
+          if (op.type === 'update') batch.update(op.ref, op.data);
+          else if (op.type === 'delete') batch.delete(op.ref);
+          else batch.set(op.ref, op.data);
+        }
+        await batch.commit();
+      }
+
+      return res.json({
+        ok: true,
+        cardId,
+        cardName: finalCardName,
+        addedCreditsCount: creditRes.addedCreditsCount,
+        updatedTransactions,
+        updatedConnections,
+      });
+    } catch (err) {
+      console.error('[POST /api/cards/:cardId/identify]', err?.code || err?.name || 'error');
+      return res.status(500).json({ error: 'Failed to identify card.' });
     }
   });
 

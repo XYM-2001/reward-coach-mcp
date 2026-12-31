@@ -12,6 +12,8 @@ import {
 import {
   findDuplicateCardPairs,
   findMatchingWalletCard,
+  hasIssuerConflict,
+  isUnidentifiedFallbackCard,
   matchCatalogCard,
 } from '../../../src/shared/cardMatcher.js';
 import CardPickerGrid from './CardPickerGrid.jsx';
@@ -87,6 +89,7 @@ export default function WalletView({
   onUpdateRedemptionMode,
   onDeleteCard,
   onMergeCards,
+  onIdentifyCard,
 }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState('pick'); // 'pick' | 'custom'
@@ -98,6 +101,8 @@ export default function WalletView({
   const [allowSeparateDuplicate, setAllowSeparateDuplicate] = useState(false);
   const [mergingPairKey, setMergingPairKey] = useState('');
   const [swappedPairKeys, setSwappedPairKeys] = useState(() => new Set());
+  const [identifySelections, setIdentifySelections] = useState({});
+  const [identifyingCardId, setIdentifyingCardId] = useState('');
 
   useEffect(() => {
     if (autoOpenCustomCard) {
@@ -188,6 +193,51 @@ export default function WalletView({
     } finally {
       setMergingPairKey('');
     }
+  };
+
+  const handleApplyIdentity = async (card) => {
+    const selectedId = identifySelections[card.id] || '';
+    if (!onIdentifyCard || !selectedId || identifyingCardId) return;
+    setIdentifyingCardId(card.id);
+    try {
+      const ok = await onIdentifyCard(card.id, selectedId);
+      if (ok) {
+        setIdentifySelections((prev) => {
+          const next = { ...prev };
+          delete next[card.id];
+          return next;
+        });
+      }
+    } finally {
+      setIdentifyingCardId('');
+    }
+  };
+
+  const handleAutofillFromCatalog = (catalogId) => {
+    const cat = catalog.find((c) => c.catalogId === catalogId);
+    if (!cat) return;
+    setForm((prev) => ({
+      ...prev,
+      name: cat.name || prev.name,
+      issuer: cat.issuer || prev.issuer,
+      network: cat.network || prev.network || 'Visa',
+      annualFee: String(cat.annualFee ?? 0),
+      rewardCurrency: cat.rewardCurrency || 'Points',
+      pointValueCents: String(cat.pointValueCents ?? 1),
+      redemptionMode:
+        prev.redemptionMode && prev.redemptionMode !== 'undecided'
+          ? prev.redemptionMode
+          : cat.defaultRedemptionMode || 'transfer_partners',
+      multipliers:
+        cat.multipliers && typeof cat.multipliers === 'object'
+          ? { ...cat.multipliers }
+          : { other: 1 },
+      monthlyCaps:
+        cat.monthlyCaps && typeof cat.monthlyCaps === 'object' ? { ...cat.monthlyCaps } : {},
+      transferPartnersText: Array.isArray(cat.transferPartners)
+        ? cat.transferPartners.join(', ')
+        : '',
+    }));
   };
 
   const addMultiplier = () => {
@@ -460,6 +510,74 @@ export default function WalletView({
                     </div>
                   </div>
 
+                  {Boolean(onIdentifyCard) && isUnidentifiedFallbackCard(card) && (() => {
+                    const cardIssuer = String(card.issuer || '').trim();
+                    const matchingIssuerCards = cardIssuer
+                      ? catalog.filter((c) => !hasIssuerConflict(cardIssuer, c.issuer))
+                      : [];
+                    const otherCards = cardIssuer
+                      ? catalog.filter((c) => hasIssuerConflict(cardIssuer, c.issuer))
+                      : catalog;
+                    const selectedCatId = identifySelections[card.id] || '';
+                    const isApplying = identifyingCardId === card.id;
+                    const identifySelectId = `identify-${card.id}`;
+                    return (
+                      <div className="inline-notice" role="status">
+                        <div className="inline-notice-row">
+                          <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                          <span>
+                            <strong>{cardIssuer || 'Your bank'}</strong> shared a generic name, so
+                            default 1x earn rates are being used. Choose your exact card below:
+                          </span>
+                        </div>
+                        <div className="row" style={{ gap: 8, marginTop: 4 }}>
+                          <label htmlFor={identifySelectId} className="sr-only">
+                            Identify {card.name}
+                          </label>
+                          <select
+                            id={identifySelectId}
+                            className="select"
+                            style={{ flex: 1, minWidth: 160 }}
+                            value={selectedCatId}
+                            disabled={isApplying}
+                            onChange={(e) =>
+                              setIdentifySelections((prev) => ({
+                                ...prev,
+                                [card.id]: e.target.value,
+                              }))
+                            }
+                          >
+                            <option value="">Select exact card…</option>
+                            {matchingIssuerCards.length > 0 && (
+                              <optgroup label={`${cardIssuer} cards`}>
+                                {matchingIssuerCards.map((c) => (
+                                  <option key={c.catalogId} value={c.catalogId}>
+                                    {c.name}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            <optgroup label={matchingIssuerCards.length > 0 ? 'All other cards' : 'Card library'}>
+                              {otherCards.map((c) => (
+                                <option key={c.catalogId} value={c.catalogId}>
+                                  {c.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={!selectedCatId || isApplying}
+                            onClick={() => handleApplyIdentity(card)}
+                          >
+                            {isApplying ? 'Applying...' : 'Apply'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <div className="multiplier-row">
                     {bonusEntries.length > 0 ? (
                       <>
@@ -649,6 +767,31 @@ export default function WalletView({
                 <ShieldCheck size={15} style={{ color: 'var(--status-positive)', flexShrink: 0 }} aria-hidden="true" />
                 <span>Never enter a card number, CVV, or bank login. Last 4 digits are optional labels only.</span>
               </div>
+
+              {editingCardId && (
+                <div className="field">
+                  <label htmlFor="card-autofill-in" className="field-label">
+                    Auto-fill terms from card library
+                  </label>
+                  <select
+                    id="card-autofill-in"
+                    className="select"
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (!e.target.value) return;
+                      handleAutofillFromCatalog(e.target.value);
+                      e.target.value = '';
+                    }}
+                  >
+                    <option value="">Choose a card to populate earn rates…</option>
+                    {catalog.map((c) => (
+                      <option key={c.catalogId} value={c.catalogId}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {!editingCardId && duplicateCandidate && (
                 <div className="inline-notice" role="alert">
