@@ -966,4 +966,201 @@ describe('Bank token crypto, card matcher, and 1-click Plaid Link endpoints', ()
       await new Promise((resolve) => srv.close(resolve));
     }
   });
+
+  it('deduplicates official_name accounts, avoids multi-account collisions, and detects duplicate wallet pairs', async () => {
+    const { matchCatalogCard, findDuplicateCardPairs } = await import('../src/shared/cardMatcher.js');
+    const { reconcileBankAccountsWithWallet } = await import('../src/server/bankCardMatcher.js');
+
+    assert.equal(
+      matchCatalogCard('Chase', 'CREDIT CARD', 'Chase Freedom Unlimited')?.catalogId,
+      'chase-freedom-unlimited'
+    );
+    assert.equal(
+      matchCatalogCard('American Express', 'Card', 'Blue Cash Everyday® Card from American Express')?.catalogId,
+      'amex-blue-cash-everyday'
+    );
+
+    // 1. Existing manual card matches Plaid account with generic name + official_name (no duplicate created)
+    const db1 = createMockDb({
+      cards: {
+        'manual-cfu': {
+          ownerId: OWNER_UID,
+          name: 'Chase Freedom Unlimited',
+          issuer: '',
+          last4: '',
+          multipliers: { dining: 3, drugstores: 3, other: 1.5 },
+        },
+      },
+    });
+    const rec1 = await reconcileBankAccountsWithWallet({
+      db: db1,
+      uid: OWNER_UID,
+      institutionName: 'Chase',
+      bankAccounts: [
+        { id: 'acct-cfu-1', name: 'CREDIT CARD', officialName: 'Chase Freedom Unlimited', mask: '4321', type: 'credit' },
+        { id: 'acct-cfu-2', name: 'CREDIT CARD', officialName: 'Chase Freedom Unlimited', mask: '8765', type: 'credit' },
+      ],
+      existingCards: [{ id: 'manual-cfu', ...db1.store.cards.get('manual-cfu') }],
+      existingOffers: [],
+    });
+    assert.equal(rec1.addedCardsCount, 1); // second distinct mask gets its own card, does NOT collide onto manual-cfu
+    assert.equal(rec1.accountCardMap['acct-cfu-1'], 'manual-cfu');
+    assert.notEqual(rec1.accountCardMap['acct-cfu-2'], 'manual-cfu');
+    assert.equal(db1.store.cards.get('manual-cfu').last4, '4321');
+    assert.equal(db1.store.cards.get('manual-cfu').issuer, 'Chase');
+
+    // 2. Duplicate pair detection catches generic same-issuer + loose names, keeps different last4 separate
+    const pairs = findDuplicateCardPairs([
+      { id: 'a', name: 'Amex Blue Cash Everyday', issuer: 'American Express', last4: '', multipliers: { groceries: 3, other: 1 } },
+      { id: 'b', name: 'CREDIT CARD', issuer: 'American Express', last4: '1008', multipliers: { other: 1 } },
+      { id: 'c', name: 'Chase Sapphire Preferred', issuer: 'Chase', last4: '1111', multipliers: { dining: 3, other: 1 } },
+      { id: 'd', name: 'Chase Sapphire Preferred', issuer: 'Chase', last4: '2222', multipliers: { dining: 3, other: 1 } },
+      { id: 'e', name: 'Amex Blue', issuer: 'Amex', last4: '', multipliers: { other: 1 } },
+    ]);
+    assert.ok(pairs.some((p) => p.keepCard.id === 'a' && p.mergeCard.id === 'b'));
+    assert.ok(pairs.some((p) => p.keepCard.id === 'a' && p.mergeCard.id === 'e'));
+    assert.ok(!pairs.some((p) => (p.keepCard.id === 'c' && p.mergeCard.id === 'd') || (p.keepCard.id === 'd' && p.mergeCard.id === 'c')));
+  });
+
+  it('merges duplicate cards via POST /api/cards/merge and repoints transactions, offers, and bankConnections', async () => {
+    const mergeDb = createMockDb({
+      cards: {
+        'card-keep': {
+          ownerId: OWNER_UID,
+          name: 'Amex Blue Cash Everyday',
+          issuer: 'American Express',
+          network: 'Amex',
+          last4: '',
+          annualFee: 0,
+          rewardCurrency: 'Cash Back',
+          pointValueCents: 1,
+          pointsBalance: 0,
+          redemptionMode: 'manual_cashback',
+          multipliers: { groceries: 3, online_shopping: 3, gas: 3, other: 1 },
+          monthlyCaps: {},
+          welcomeBonus: { active: false },
+          transferPartners: [],
+          notes: '',
+        },
+        'card-dup': {
+          ownerId: OWNER_UID,
+          name: 'CREDIT CARD',
+          issuer: 'American Express',
+          network: '',
+          last4: '1008',
+          annualFee: 0,
+          rewardCurrency: 'Points',
+          pointValueCents: 1,
+          pointsBalance: 2500,
+          redemptionMode: 'undecided',
+          multipliers: { other: 1 },
+          monthlyCaps: {},
+          welcomeBonus: { active: false },
+          transferPartners: [],
+          notes: 'Imported note',
+        },
+        'card-other': {
+          ownerId: OTHER_UID,
+          name: 'Other User Card',
+          issuer: 'Chase',
+          last4: '9999',
+        },
+      },
+      transactions: {
+        tx1: {
+          ownerId: OWNER_UID,
+          cardId: 'card-dup',
+          cardName: 'CREDIT CARD',
+          optimalCardId: 'card-dup',
+          optimalCardName: 'CREDIT CARD',
+          merchant: 'Whole Foods',
+          amount: 75,
+        },
+      },
+      offers: {
+        off1: {
+          ownerId: OWNER_UID,
+          cardId: 'card-keep',
+          cardName: 'Amex Blue Cash Everyday',
+          title: 'Disney Bundle Credit',
+        },
+        off2: {
+          ownerId: OWNER_UID,
+          cardId: 'card-dup',
+          cardName: 'CREDIT CARD',
+          title: 'Disney Bundle Credit',
+        },
+        off3: {
+          ownerId: OWNER_UID,
+          cardId: 'card-dup',
+          cardName: 'CREDIT CARD',
+          title: 'Home Chef Offer',
+        },
+      },
+      bankConnections: {
+        conn1: {
+          ownerId: OWNER_UID,
+          institutionName: 'American Express',
+          accountCardMap: { acct_1: 'card-dup' },
+          accounts: [{ id: 'acct_1', name: 'CREDIT CARD', mask: '1008', cardId: 'card-dup', cardName: 'CREDIT CARD' }],
+        },
+      },
+    });
+
+    const mergeApp = createApp({
+      db: mergeDb,
+      requireFirebaseUser: (req, res, next) => {
+        if (req.headers.authorization === 'Bearer owner') {
+          req.user = { uid: OWNER_UID };
+          return next();
+        }
+        return res.status(401).json({ error: 'Unauthorized' });
+      },
+    });
+    const srv = await new Promise((resolve) => {
+      const s = mergeApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      const sameErr = await fetch(`${url}/api/cards/merge`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keepCardId: 'card-keep', mergeCardId: 'card-keep' }),
+      });
+      assert.equal(sameErr.status, 400);
+
+      const crossErr = await fetch(`${url}/api/cards/merge`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keepCardId: 'card-keep', mergeCardId: 'card-other' }),
+      });
+      assert.equal(crossErr.status, 404);
+
+      const mergeRes = await fetch(`${url}/api/cards/merge`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keepCardId: 'card-keep', mergeCardId: 'card-dup' }),
+      });
+      assert.equal(mergeRes.status, 200);
+      const body = await mergeRes.json();
+      assert.equal(body.ok, true);
+      assert.equal(body.movedTransactions, 1);
+      assert.equal(body.movedOffers, 1);
+      assert.equal(body.dedupedOffers, 1);
+      assert.equal(body.updatedConnections, 1);
+
+      assert.equal(mergeDb.store.cards.has('card-dup'), false);
+      assert.equal(mergeDb.store.cards.get('card-keep').last4, '1008');
+      assert.equal(mergeDb.store.cards.get('card-keep').pointsBalance, 2500);
+      assert.equal(mergeDb.store.cards.get('card-keep').notes, 'Imported note');
+      assert.equal(mergeDb.store.transactions.get('tx1').cardId, 'card-keep');
+      assert.equal(mergeDb.store.transactions.get('tx1').optimalCardId, 'card-keep');
+      assert.equal(mergeDb.store.offers.has('off2'), false);
+      assert.equal(mergeDb.store.offers.get('off3').cardId, 'card-keep');
+      assert.equal(mergeDb.store.bankConnections.get('conn1').accountCardMap.acct_1, 'card-keep');
+      assert.equal(mergeDb.store.bankConnections.get('conn1').accounts[0].cardId, 'card-keep');
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
 });

@@ -328,6 +328,7 @@ export async function syncPlaidTransactions({ clientId, secret, env = 'productio
         rawAccountsMap.set(acct.account_id, {
           id: acct.account_id,
           name: acct.name || acct.official_name || 'Account',
+          officialName: acct.official_name || '',
           mask: acct.mask || '',
           type: acct.type || '',
           subtype: acct.subtype || '',

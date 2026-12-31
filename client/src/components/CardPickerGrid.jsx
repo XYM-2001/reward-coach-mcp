@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import { Check, Plus, Search } from 'lucide-react';
+import { findMatchingWalletCard } from '../../../src/shared/cardMatcher.js';
 import { MiniCardArt, categoryLabel, formatCurrency } from './Modal.jsx';
 
 const ISSUER_FILTERS = [
@@ -61,13 +62,15 @@ export default function CardPickerGrid({
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [submitting, setSubmitting] = useState(false);
 
-  const existingNames = useMemo(
-    () =>
-      new Set(
-        existingCards.map((c) => String(c.name || '').trim().toLowerCase()).filter(Boolean)
-      ),
-    [existingCards]
-  );
+  const alreadyAddedCatalogIds = useMemo(() => {
+    const ids = new Set();
+    for (const cat of catalog) {
+      if (findMatchingWalletCard(cat, existingCards, { allowLoose: false })) {
+        ids.add(cat.catalogId);
+      }
+    }
+    return ids;
+  }, [catalog, existingCards]);
 
   const filteredCatalog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -151,7 +154,7 @@ export default function CardPickerGrid({
       ) : (
         <div className={`card-picker-grid ${compact ? 'card-picker-grid-compact' : ''}`}>
           {filteredCatalog.map((cat) => {
-            const alreadyAdded = existingNames.has(String(cat.name || '').trim().toLowerCase());
+            const alreadyAdded = alreadyAddedCatalogIds.has(cat.catalogId);
             const isSelected = selectedIds.has(cat.catalogId);
             const bonusText = getTopBonusText(cat, categories);
             return (

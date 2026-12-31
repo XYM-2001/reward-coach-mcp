@@ -178,7 +178,8 @@ export function createApp(deps = {}) {
       const prev = byId.get(id) || {};
       byId.set(id, {
         id,
-        name: String(raw?.name || raw?.official_name || prev.name || 'Account').trim(),
+        name: String(raw?.name || raw?.official_name || raw?.officialName || prev.name || 'Account').trim(),
+        officialName: String(raw?.official_name || raw?.officialName || prev.officialName || '').trim(),
         mask: String(raw?.mask || prev.mask || '').trim(),
         type: String(raw?.type || prev.type || '').trim(),
         subtype: String(raw?.subtype || prev.subtype || '').trim(),
@@ -841,6 +842,186 @@ export function createApp(deps = {}) {
     } catch (err) {
       console.error('[DELETE /api/bank/connections]', err?.code || err?.name || 'error');
       return res.status(500).json({ error: 'Failed to disconnect bank account.' });
+    }
+  });
+
+  // Merge duplicate cards owned by the authenticated user (repoints txs, offers, and bank links)
+  app.post('/api/cards/merge', requireUser, async (req, res) => {
+    const keepCardId = String(req.body?.keepCardId || '').trim();
+    const mergeCardId = String(req.body?.mergeCardId || '').trim();
+    if (!keepCardId || !mergeCardId || keepCardId === mergeCardId) {
+      return res.status(400).json({ error: 'Two distinct card IDs are required to merge.' });
+    }
+
+    try {
+      const keepRef = db.collection('cards').doc(keepCardId);
+      const mergeRef = db.collection('cards').doc(mergeCardId);
+      const [keepSnap, mergeSnap] = await Promise.all([keepRef.get(), mergeRef.get()]);
+
+      if (!keepSnap.exists || keepSnap.data()?.ownerId !== req.user.uid) {
+        return res.status(404).json({ error: 'Primary card not found.' });
+      }
+      if (!mergeSnap.exists || mergeSnap.data()?.ownerId !== req.user.uid) {
+        return res.status(404).json({ error: 'Duplicate card not found.' });
+      }
+
+      const keepData = keepSnap.data() || {};
+      const mergeData = mergeSnap.data() || {};
+
+      const isFallbackMults = (mults) => {
+        if (!mults || typeof mults !== 'object') return true;
+        const keys = Object.keys(mults);
+        return keys.length === 0 || (keys.length === 1 && keys[0] === 'other' && Number(mults.other) <= 1);
+      };
+
+      const keepLast4 = String(keepData.last4 || '').replace(/\D/g, '').slice(-4);
+      const mergeLast4 = String(mergeData.last4 || '').replace(/\D/g, '').slice(-4);
+      const useMergeTerms = isFallbackMults(keepData.multipliers) && !isFallbackMults(mergeData.multipliers);
+
+      const mergedPatch = {
+        last4: keepLast4 || mergeLast4,
+        issuer: String(keepData.issuer || '').trim() || String(mergeData.issuer || '').trim(),
+        network: String(keepData.network || '').trim() || String(mergeData.network || '').trim(),
+        pointsBalance:
+          Number(keepData.pointsBalance) > 0
+            ? Number(keepData.pointsBalance)
+            : Math.max(0, Number(mergeData.pointsBalance) || 0),
+        notes: String(keepData.notes || '').trim() || String(mergeData.notes || '').trim(),
+        updatedAt: Timestamp.now(),
+      };
+
+      if (useMergeTerms) {
+        mergedPatch.multipliers = mergeData.multipliers;
+        mergedPatch.monthlyCaps = mergeData.monthlyCaps || {};
+        if (!(Number(keepData.annualFee) > 0) && Number(mergeData.annualFee) > 0) {
+          mergedPatch.annualFee = Number(mergeData.annualFee);
+        }
+        if ((!keepData.transferPartners || keepData.transferPartners.length === 0) && Array.isArray(mergeData.transferPartners)) {
+          mergedPatch.transferPartners = mergeData.transferPartners;
+        }
+        if (keepData.redemptionMode === 'undecided' && mergeData.redemptionMode && mergeData.redemptionMode !== 'undecided') {
+          mergedPatch.redemptionMode = mergeData.redemptionMode;
+        }
+        if (String(keepData.rewardCurrency || '').toLowerCase() === 'points' && mergeData.rewardCurrency) {
+          mergedPatch.rewardCurrency = mergeData.rewardCurrency;
+        }
+        if ((Number(keepData.pointValueCents) || 1) === 1 && Number(mergeData.pointValueCents) > 1) {
+          mergedPatch.pointValueCents = Number(mergeData.pointValueCents);
+        }
+      }
+
+      const finalCardName = String(keepData.name || 'Card').trim().slice(0, 100);
+
+      const [txsSnap, offersSnap, connsSnap] = await Promise.all([
+        db.collection('transactions').where('ownerId', '==', req.user.uid).get(),
+        db.collection('offers').where('ownerId', '==', req.user.uid).get(),
+        db.collection('bankConnections').where('ownerId', '==', req.user.uid).get(),
+      ]);
+
+      const ops = [{ type: 'update', ref: keepRef, data: mergedPatch }];
+      let movedTransactions = 0;
+      for (const docSnap of txsSnap.docs) {
+        const tx = docSnap.data() || {};
+        const txPatch = {};
+        if (tx.cardId === mergeCardId) {
+          txPatch.cardId = keepCardId;
+          txPatch.cardName = finalCardName;
+          movedTransactions += 1;
+        }
+        if (tx.optimalCardId === mergeCardId) {
+          txPatch.optimalCardId = keepCardId;
+          txPatch.optimalCardName = finalCardName;
+        }
+        if (Object.keys(txPatch).length > 0) {
+          ops.push({ type: 'update', ref: db.collection('transactions').doc(docSnap.id), data: txPatch });
+        }
+      }
+
+      const keepOfferTitles = new Set(
+        offersSnap.docs
+          .filter((d) => d.data()?.cardId === keepCardId)
+          .map((d) => String(d.data()?.title || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+
+      let movedOffers = 0;
+      let dedupedOffers = 0;
+      for (const docSnap of offersSnap.docs) {
+        const offer = docSnap.data() || {};
+        if (offer.cardId !== mergeCardId) continue;
+        const titleKey = String(offer.title || '').trim().toLowerCase();
+        const offerRef = db.collection('offers').doc(docSnap.id);
+        if (titleKey && keepOfferTitles.has(titleKey)) {
+          ops.push({ type: 'delete', ref: offerRef });
+          dedupedOffers += 1;
+        } else {
+          if (titleKey) keepOfferTitles.add(titleKey);
+          ops.push({
+            type: 'update',
+            ref: offerRef,
+            data: { cardId: keepCardId, cardName: finalCardName, updatedAt: Timestamp.now() },
+          });
+          movedOffers += 1;
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      let updatedConnections = 0;
+      for (const docSnap of connsSnap.docs) {
+        const conn = docSnap.data() || {};
+        const prevMap = conn.accountCardMap && typeof conn.accountCardMap === 'object' ? conn.accountCardMap : {};
+        let changed = false;
+        const nextMap = { ...prevMap };
+        for (const [acctKey, mappedId] of Object.entries(nextMap)) {
+          if (mappedId === mergeCardId) {
+            nextMap[acctKey] = keepCardId;
+            changed = true;
+          }
+        }
+        const prevAccounts = Array.isArray(conn.accounts) ? conn.accounts : [];
+        const nextAccounts = prevAccounts.map((acct) => {
+          if (acct?.cardId === mergeCardId) {
+            changed = true;
+            return { ...acct, cardId: keepCardId, cardName: finalCardName };
+          }
+          return acct;
+        });
+        if (changed) {
+          ops.push({
+            type: 'update',
+            ref: db.collection('bankConnections').doc(docSnap.id),
+            data: { accountCardMap: nextMap, accounts: nextAccounts, updatedAt: nowIso },
+          });
+          updatedConnections += 1;
+        }
+      }
+
+      ops.push({ type: 'delete', ref: mergeRef });
+
+      const chunkSize = 400;
+      for (let i = 0; i < ops.length; i += chunkSize) {
+        const batch = db.batch();
+        for (const op of ops.slice(i, i + chunkSize)) {
+          if (op.type === 'update') batch.update(op.ref, op.data);
+          else if (op.type === 'delete') batch.delete(op.ref);
+          else batch.set(op.ref, op.data);
+        }
+        await batch.commit();
+      }
+
+      return res.json({
+        ok: true,
+        keepCardId,
+        removedCardId: mergeCardId,
+        cardName: finalCardName,
+        movedTransactions,
+        movedOffers,
+        dedupedOffers,
+        updatedConnections,
+      });
+    } catch (err) {
+      console.error('[POST /api/cards/merge]', err?.code || err?.name || 'error');
+      return res.status(500).json({ error: 'Failed to merge duplicate cards.' });
     }
   });
 

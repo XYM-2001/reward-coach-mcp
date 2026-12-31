@@ -26,6 +26,7 @@ import {
   parseBankOffersText,
 } from '../../src/shared/rewardsEngine.js';
 import { buildSpendingIntelligence } from '../../src/shared/spendingIntelligence.js';
+import { findMatchingWalletCard } from '../../src/shared/cardMatcher.js';
 import {
   clearOAuthQueryParam,
   consumePendingPlaidToken,
@@ -379,11 +380,8 @@ export default function App() {
       const authed = await ensureAuthenticated();
       if (!authed || !catalogCards.length) return false;
 
-      const existingNames = new Set(
-        cards.map((c) => String(c.name || '').trim().toLowerCase()).filter(Boolean)
-      );
       const unique = catalogCards.filter(
-        (cat) => cat?.name && !existingNames.has(String(cat.name).trim().toLowerCase())
+        (cat) => cat?.name && !findMatchingWalletCard(cat, cards, { allowLoose: false })
       );
       if (!unique.length) {
         showToast('Those cards are already in your wallet.');
@@ -667,6 +665,37 @@ export default function App() {
       refreshBankConnections();
     }
   }, [user?.uid, refreshBankConnections]);
+
+  const handleMergeCards = useCallback(
+    async (keepCardId, mergeCardId) => {
+      const authed = await ensureAuthenticated();
+      if (!authed || !keepCardId || !mergeCardId) return false;
+      try {
+        const res = await apiFetch('/api/cards/merge', {
+          method: 'POST',
+          body: JSON.stringify({ keepCardId, mergeCardId }),
+        });
+        await refreshBankConnections();
+        const details = [];
+        if (res?.movedTransactions > 0) {
+          details.push(`${res.movedTransactions} ${res.movedTransactions === 1 ? 'purchase' : 'purchases'}`);
+        }
+        if (res?.movedOffers > 0) {
+          details.push(`${res.movedOffers} ${res.movedOffers === 1 ? 'credit' : 'credits'}`);
+        }
+        showToast(
+          details.length
+            ? `Merged into ${res?.cardName || 'card'} (${details.join(', ')} moved).`
+            : `Merged duplicate into ${res?.cardName || 'card'}.`
+        );
+        return true;
+      } catch (err) {
+        showToast(err?.message || 'Could not merge cards.', 'error');
+        return false;
+      }
+    },
+    [ensureAuthenticated, apiFetch, refreshBankConnections, showToast]
+  );
 
   const completePlaidConnect = useCallback(
     async (publicToken, metadata) => {
@@ -1274,6 +1303,7 @@ export default function App() {
                 onSaveCard={handleSaveCard}
                 onUpdateRedemptionMode={handleUpdateRedemptionMode}
                 onDeleteCard={handleDeleteCard}
+                onMergeCards={handleMergeCards}
                 onSeedCredits={handleSeedCredits}
               />
             )}

@@ -1,12 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeftRight,
   ChevronRight,
+  GitMerge,
   Pencil,
   Plus,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import {
+  findDuplicateCardPairs,
+  findMatchingWalletCard,
+  matchCatalogCard,
+} from '../../../src/shared/cardMatcher.js';
 import CardPickerGrid from './CardPickerGrid.jsx';
 import {
   MiniCardArt,
@@ -79,6 +86,7 @@ export default function WalletView({
   onSaveCard,
   onUpdateRedemptionMode,
   onDeleteCard,
+  onMergeCards,
 }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState('pick'); // 'pick' | 'custom'
@@ -87,16 +95,35 @@ export default function WalletView({
   const [multCat, setMultCat] = useState('dining');
   const [multRate, setMultRate] = useState('3');
   const [saving, setSaving] = useState(false);
+  const [allowSeparateDuplicate, setAllowSeparateDuplicate] = useState(false);
+  const [mergingPairKey, setMergingPairKey] = useState('');
+  const [swappedPairKeys, setSwappedPairKeys] = useState(() => new Set());
 
   useEffect(() => {
     if (autoOpenCustomCard) {
       setEditingCardId(null);
       setForm(buildEmptyCardForm());
+      setAllowSeparateDuplicate(false);
       setModalMode('custom');
       setModalOpen(true);
       onClearAutoOpenCustomCard?.();
     }
   }, [autoOpenCustomCard, onClearAutoOpenCustomCard]);
+
+  const duplicatePairs = useMemo(() => findDuplicateCardPairs(cards), [cards]);
+
+  const duplicateCandidate = useMemo(() => {
+    if (editingCardId || modalMode !== 'custom' || form.name.trim().length < 2) return null;
+    return findMatchingWalletCard(
+      {
+        name: form.name,
+        issuer: form.issuer,
+        last4: form.last4,
+      },
+      cards,
+      { allowLoose: false }
+    );
+  }, [editingCardId, modalMode, form.name, form.issuer, form.last4, cards]);
 
   const creditsByCard = useMemo(() => {
     const map = new Map();
@@ -131,6 +158,7 @@ export default function WalletView({
   const openAddModal = (mode = 'pick') => {
     setEditingCardId(null);
     setForm(buildEmptyCardForm());
+    setAllowSeparateDuplicate(false);
     setModalMode(mode);
     setModalOpen(true);
   };
@@ -138,8 +166,28 @@ export default function WalletView({
   const openEditModal = (card) => {
     setEditingCardId(card.id);
     setForm(cardToForm(card));
+    setAllowSeparateDuplicate(false);
     setModalMode('custom');
     setModalOpen(true);
+  };
+
+  const toggleSwapPair = (pairKey) => {
+    setSwappedPairKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(pairKey)) next.delete(pairKey);
+      else next.add(pairKey);
+      return next;
+    });
+  };
+
+  const handleMergePair = async (keepCard, mergeCard, pairKey) => {
+    if (!onMergeCards || mergingPairKey) return;
+    setMergingPairKey(pairKey);
+    try {
+      await onMergeCards(keepCard.id, mergeCard.id);
+    } finally {
+      setMergingPairKey('');
+    }
   };
 
   const addMultiplier = () => {
@@ -168,6 +216,7 @@ export default function WalletView({
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!form.name.trim()) return;
+    if (!editingCardId && duplicateCandidate && !allowSeparateDuplicate) return;
     setSaving(true);
     try {
       const multipliersEntries = Object.entries(form.multipliers)
@@ -287,16 +336,74 @@ export default function WalletView({
             </div>
           </div>
 
+          {duplicatePairs.length > 0 && onMergeCards && (
+            <section className="panel" aria-label="Possible duplicate cards">
+              <div className="panel-header" style={{ marginBottom: 8 }}>
+                <div>
+                  <h2 className="panel-title">Possible duplicate cards</h2>
+                  <p className="panel-desc">
+                    Merge duplicates to move transactions, offers, and bank links into the card you
+                    keep.
+                  </p>
+                </div>
+              </div>
+              <div className="hairline-list">
+                {duplicatePairs.map((pair) => {
+                  const pairKey = `${pair.keepCard.id}::${pair.mergeCard.id}`;
+                  const swapped = swappedPairKeys.has(pairKey);
+                  const keep = swapped ? pair.mergeCard : pair.keepCard;
+                  const remove = swapped ? pair.keepCard : pair.mergeCard;
+                  const isMerging = mergingPairKey === pairKey;
+                  const keepLabel = keep.last4 ? `${keep.name} ••${keep.last4}` : keep.name;
+                  const removeLabel = remove.last4 ? `${remove.name} ••${remove.last4}` : remove.name;
+                  return (
+                    <div key={pairKey} className="hairline-row" style={{ gap: 12 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 500 }}>
+                          Keep <strong>{keepLabel}</strong>, merge{' '}
+                          <span className="secondary">{removeLabel}</span>
+                        </div>
+                        <div className="small muted">{pair.reason}</div>
+                      </div>
+                      <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={Boolean(mergingPairKey)}
+                          onClick={() => toggleSwapPair(pairKey)}
+                          title="Swap which card to keep"
+                        >
+                          <ArrowLeftRight size={13} aria-hidden="true" />
+                          <span>Swap</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={Boolean(mergingPairKey)}
+                          onClick={() => handleMergePair(keep, remove, pairKey)}
+                        >
+                          <GitMerge size={13} aria-hidden="true" />
+                          <span>{isMerging ? 'Merging...' : 'Merge'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           <div className="wallet-grid">
             {cards.map((card) => {
               const transferable = isTransferableCurrency(card.rewardCurrency, card.transferPartners);
               const hasAutoLeak = transferable && card.redemptionMode === 'auto_statement_credit';
-              const matchedCatalog = catalog.find(
-                (cat) =>
-                  (card.catalogId && cat.catalogId === card.catalogId) ||
-                  String(cat.name || '').trim().toLowerCase() ===
-                    String(card.name || '').trim().toLowerCase()
-              );
+              const matchedCatalog =
+                catalog.find(
+                  (cat) =>
+                    (card.catalogId && cat.catalogId === card.catalogId) ||
+                    String(cat.name || '').trim().toLowerCase() ===
+                      String(card.name || '').trim().toLowerCase()
+                ) || matchCatalogCard(card.issuer, card.name);
               const potentialCpp = Math.max(
                 Number(card.pointValueCents) || 0,
                 Number(matchedCatalog?.pointValueCents) || 1.8,
@@ -492,7 +599,11 @@ export default function WalletView({
                 type="submit"
                 form="card-form"
                 className="btn btn-primary"
-                disabled={saving || !form.name.trim()}
+                disabled={
+                  saving ||
+                  !form.name.trim() ||
+                  (!editingCardId && Boolean(duplicateCandidate) && !allowSeparateDuplicate)
+                }
               >
                 {saving ? 'Saving...' : editingCardId ? 'Save changes' : 'Add card'}
               </button>
@@ -538,6 +649,36 @@ export default function WalletView({
                 <ShieldCheck size={15} style={{ color: 'var(--status-positive)', flexShrink: 0 }} aria-hidden="true" />
                 <span>Never enter a card number, CVV, or bank login. Last 4 digits are optional labels only.</span>
               </div>
+
+              {!editingCardId && duplicateCandidate && (
+                <div className="inline-notice" role="alert">
+                  <div className="inline-notice-row">
+                    <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                    <div>
+                      This looks like <strong>{duplicateCandidate.card.name}</strong>
+                      {duplicateCandidate.card.last4 ? ` ••${duplicateCandidate.card.last4}` : ''} —
+                      already in your wallet ({duplicateCandidate.reason.toLowerCase()}).
+                    </div>
+                  </div>
+                  <div className="row-between" style={{ gap: 10, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => openEditModal(duplicateCandidate.card)}
+                    >
+                      Edit existing card
+                    </button>
+                    <label className="row small secondary" style={{ gap: 6, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={allowSeparateDuplicate}
+                        onChange={(e) => setAllowSeparateDuplicate(e.target.checked)}
+                      />
+                      <span>Add as separate card anyway</span>
+                    </label>
+                  </div>
+                </div>
+              )}
 
               <div className="form-grid-2">
                 <div className="field">

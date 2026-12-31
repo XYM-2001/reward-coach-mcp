@@ -1,5 +1,11 @@
 import { Timestamp } from 'firebase-admin/firestore';
-import { CARD_CATALOG } from '../shared/rewardsEngine.js';
+import {
+  cleanLast4,
+  findMatchingWalletCard,
+  matchCatalogCard,
+} from '../shared/cardMatcher.js';
+
+export { matchCatalogCard };
 
 const VALID_REDEMPTION_MODES = new Set([
   'auto_statement_credit',
@@ -11,184 +17,8 @@ const VALID_REDEMPTION_MODES = new Set([
 
 const VALID_CADENCES = new Set(['monthly', 'quarterly', 'semiannual', 'annual']);
 
-const ISSUER_STOP_WORDS = new Set([
-  'chase',
-  'amex',
-  'american',
-  'express',
-  'capital',
-  'one',
-  'citi',
-  'citibank',
-  'wells',
-  'fargo',
-  'discover',
-  'bank',
-  'america',
-  'bofa',
-  'us',
-  'goldman',
-  'sachs',
-  'credit',
-  'card',
-  'account',
-  'visa',
-  'mastercard',
-  'world',
-  'elite',
-  'signature',
-  'of',
-  'the',
-  'and',
-  'it',
-  'back',
-]);
-
-const SINGLE_TOKEN_CARDS = new Set([
-  'gold',
-  'platinum',
-  'savor',
-  'quicksilver',
-  'autograph',
-  'active',
-  'custom',
-  'double',
-  'strata',
-  'apple',
-  'bilt',
-  'smartly',
-  'prime',
-  'costco',
-]);
-
 function clampStr(val, maxLen) {
   return String(val ?? '').trim().slice(0, maxLen);
-}
-
-function normalizeText(raw) {
-  return String(raw || '')
-    .toLowerCase()
-    .replace(/american\s+express/g, 'amex')
-    .replace(/\bbofa\b/g, 'bank of america')
-    .replace(/\bu\.s\.\s*bank\b/g, 'us bank')
-    .replace(/[®™©]/g, '')
-    .replace(/[^a-z0-9+]+/g, ' ')
-    .replace(/\b\d{3,}\b/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function getIssuerAliases(issuer) {
-  const norm = normalizeText(issuer);
-  const aliases = new Set([norm]);
-  if (norm.includes('amex')) aliases.add('amex');
-  if (norm.includes('chase')) aliases.add('chase');
-  if (norm.includes('capital one')) aliases.add('capital one');
-  if (norm.includes('citi')) aliases.add('citi');
-  if (norm.includes('wells fargo')) aliases.add('wells fargo');
-  if (norm.includes('discover')) aliases.add('discover');
-  if (norm.includes('bank of america')) aliases.add('bank of america');
-  if (norm.includes('us bank')) aliases.add('us bank');
-  if (norm.includes('apple')) aliases.add('apple');
-  if (norm.includes('bilt')) aliases.add('bilt');
-  if (norm.includes('goldman')) aliases.add('goldman');
-  return [...aliases].filter(Boolean);
-}
-
-function distinctiveTokens(text) {
-  return normalizeText(text)
-    .split(' ')
-    .filter((tok) => tok && !ISSUER_STOP_WORDS.has(tok));
-}
-
-function hasIssuerConflict(issuerA, issuerB) {
-  const aAliases = getIssuerAliases(issuerA);
-  const bAliases = getIssuerAliases(issuerB);
-  const normA = normalizeText(issuerA);
-  const normB = normalizeText(issuerB);
-  if (!normA || !normB) return false;
-  if (normA === normB) return false;
-  return !aAliases.some((a) => bAliases.some((b) => a.includes(b) || b.includes(a)));
-}
-
-/**
- * Match a bank institution + account name against CARD_CATALOG.
- * Returns null for generic or ambiguous names (e.g., "Chase Credit Card").
- */
-export function matchCatalogCard(institutionName, accountName) {
-  const normInst = normalizeText(institutionName);
-  const normAcct = normalizeText(accountName);
-  const combined = `${normInst} ${normAcct}`.trim();
-  if (!combined) return null;
-
-  const combinedTokens = new Set(combined.split(' ').filter(Boolean));
-  const acctDistinctive = new Set(distinctiveTokens(accountName));
-
-  let best = null;
-  let bestScore = 0;
-
-  for (const card of CARD_CATALOG) {
-    const normCardName = normalizeText(card.name);
-    const coreName = normalizeText(card.name)
-      .split(' ')
-      .filter((t) => !['chase', 'amex', 'capital', 'one', 'citi', 'wells', 'fargo', 'discover', 'bank', 'of', 'america', 'us'].includes(t))
-      .join(' ')
-      .trim();
-
-    const issuerMatches = getIssuerAliases(card.issuer).some(
-      (alias) => alias && (normInst.includes(alias) || combined.includes(alias))
-    );
-
-    const catalogDistinctive = distinctiveTokens(card.name);
-    if (catalogDistinctive.length === 0) continue;
-
-    // 1. Exact full normalized catalog name substring match
-    if (normCardName && (normAcct.includes(normCardName) || combined.includes(normCardName))) {
-      const score = 100 + catalogDistinctive.length * 10 + (issuerMatches ? 5 : 0);
-      if (score > bestScore) {
-        bestScore = score;
-        best = card;
-      }
-      continue;
-    }
-
-    // 2. Core product name substring match (paired with issuer)
-    if (coreName && issuerMatches && normAcct.includes(coreName) && acctDistinctive.size > 0) {
-      const score = 80 + catalogDistinctive.length * 10;
-      if (score > bestScore) {
-        bestScore = score;
-        best = card;
-      }
-      continue;
-    }
-
-    // 3. Distinctive token matching
-    let matchedCount = 0;
-    for (const tok of catalogDistinctive) {
-      if (combinedTokens.has(tok) && (acctDistinctive.has(tok) || !normInst.includes(tok))) {
-        matchedCount += 1;
-      }
-    }
-
-    const allCatalogMatched = matchedCount === catalogDistinctive.length;
-    const qualifiedMulti = matchedCount >= 2 && (allCatalogMatched || matchedCount >= catalogDistinctive.length - 1 && issuerMatches);
-    const qualifiedSingle =
-      catalogDistinctive.length === 1 &&
-      matchedCount === 1 &&
-      SINGLE_TOKEN_CARDS.has(catalogDistinctive[0]) &&
-      issuerMatches;
-
-    if (qualifiedMulti || qualifiedSingle) {
-      const extraCatalog = catalogDistinctive.length - matchedCount;
-      const score = (allCatalogMatched ? 60 : 40) + matchedCount * 10 - extraCatalog * 5 + (issuerMatches ? 5 : 0);
-      if (score > bestScore) {
-        bestScore = score;
-        best = card;
-      }
-    }
-  }
-
-  return best;
 }
 
 function isCreditAccount(acct) {
@@ -261,8 +91,10 @@ function buildFallbackCardDocument(uid, institutionName, acctName, cleanMask, no
 
 /**
  * Reconcile linked Plaid credit card accounts with the user's Firestore wallet.
- * Matches by last4 mask, normalized name, or catalog identity; creates missing
- * cards and built-in recurring credits using exact firestore.rules field sets.
+ * Matches by last4 mask, catalog identity (using both name and official_name),
+ * normalized/core name, or strong token overlap without colliding across distinct
+ * accounts; creates missing cards and built-in recurring credits using exact
+ * firestore.rules field sets.
  */
 export async function reconcileBankAccountsWithWallet({
   db,
@@ -274,6 +106,7 @@ export async function reconcileBankAccountsWithWallet({
 }) {
   const creditAccounts = (Array.isArray(bankAccounts) ? bankAccounts : []).filter(isCreditAccount);
   const walletCards = existingCards.map((c) => ({ ...c }));
+  const matchedCardIds = new Set();
   const existingOfferKeys = new Set(
     (Array.isArray(existingOffers) ? existingOffers : []).map(
       (o) => `${o.cardId || ''}::${String(o.title || '').trim().toLowerCase()}`
@@ -292,45 +125,48 @@ export async function reconcileBankAccountsWithWallet({
   for (const acct of creditAccounts) {
     const acctId = String(acct?.id || acct?.account_id || '').trim();
     if (!acctId) continue;
-    const acctName = String(acct?.name || acct?.official_name || '').trim();
-    const cleanMask = String(acct?.mask || '').replace(/\D/g, '').slice(-4);
-    const matchedCatalog = matchCatalogCard(institutionName, acctName);
-    const normAcct = normalizeText(acctName);
+    const acctName = String(acct?.name || '').trim();
+    const officialName = String(acct?.officialName || acct?.official_name || '').trim();
+    const displayName = acctName || officialName;
+    const cleanMask = cleanLast4(acct?.mask);
+    const matchedCatalog = matchCatalogCard(institutionName, displayName, officialName);
 
-    let matchedCard = null;
-
-    // 1. Exact last4 match (guarding against issuer conflict)
-    if (cleanMask) {
-      matchedCard = walletCards.find(
-        (c) => c.last4 && c.last4 === cleanMask && !hasIssuerConflict(c.issuer, institutionName)
-      ) || null;
-    }
-
-    // 2. Normalized name or matching catalog card
-    if (!matchedCard) {
-      matchedCard = walletCards.find((c) => {
-        const normCard = normalizeText(c.name);
-        if (normAcct && normCard && (normCard === normAcct || normCard.includes(normAcct) || normAcct.includes(normCard))) {
-          return !hasIssuerConflict(c.issuer, institutionName);
-        }
-        if (matchedCatalog) {
-          const cardCat = matchCatalogCard(c.issuer, c.name);
-          return cardCat?.catalogId === matchedCatalog.catalogId;
-        }
-        return false;
-      }) || null;
-    }
+    const match = findMatchingWalletCard(
+      {
+        name: displayName,
+        officialName,
+        issuer: institutionName,
+        last4: cleanMask,
+        catalogId: matchedCatalog?.catalogId || '',
+      },
+      walletCards,
+      { excludedIds: matchedCardIds, allowLoose: false }
+    );
+    const matchedCard = match?.card || null;
 
     if (matchedCard) {
+      matchedCardIds.add(matchedCard.id);
       accountCardMap[acctId] = matchedCard.id;
-      if (!matchedCard.last4 && cleanMask) {
+
+      const patch = {};
+      if (!cleanLast4(matchedCard.last4) && cleanMask) {
         matchedCard.last4 = cleanMask;
-        const cardRef = db.collection('cards').doc(matchedCard.id);
-        writeOps.push({ type: 'update', ref: cardRef, data: { last4: cleanMask, updatedAt: nowTs } });
+        patch.last4 = cleanMask;
       }
+      if (!String(matchedCard.issuer || '').trim() && String(institutionName || '').trim()) {
+        const safeIssuer = clampStr(institutionName, 60);
+        matchedCard.issuer = safeIssuer;
+        patch.issuer = safeIssuer;
+      }
+      if (Object.keys(patch).length > 0) {
+        const cardRef = db.collection('cards').doc(matchedCard.id);
+        writeOps.push({ type: 'update', ref: cardRef, data: { ...patch, updatedAt: nowTs } });
+      }
+
       linkedAccounts.push({
         id: acctId,
-        name: clampStr(acctName || matchedCard.name, 100),
+        name: clampStr(displayName || matchedCard.name, 100),
+        officialName: clampStr(officialName, 120),
         mask: cleanMask,
         type: clampStr(acct?.type || 'credit', 30),
         subtype: clampStr(acct?.subtype || 'credit card', 40),
@@ -340,14 +176,15 @@ export async function reconcileBankAccountsWithWallet({
       continue;
     }
 
-    // 3. Create missing card with exact 17 firestore.rules fields
+    // Create missing card with exact 17 firestore.rules fields
     const cardRef = db.collection('cards').doc();
     const cardData = matchedCatalog
       ? buildCardDocumentFromCatalog(uid, matchedCatalog, cleanMask, nowTs)
-      : buildFallbackCardDocument(uid, institutionName, acctName, cleanMask, nowTs);
+      : buildFallbackCardDocument(uid, institutionName, officialName || displayName, cleanMask, nowTs);
 
     writeOps.push({ type: 'set', ref: cardRef, data: cardData });
     walletCards.push({ id: cardRef.id, ...cardData });
+    matchedCardIds.add(cardRef.id);
     accountCardMap[acctId] = cardRef.id;
     addedCardsCount += 1;
 
@@ -391,7 +228,8 @@ export async function reconcileBankAccountsWithWallet({
 
     linkedAccounts.push({
       id: acctId,
-      name: clampStr(acctName || cardData.name, 100),
+      name: clampStr(displayName || cardData.name, 100),
+      officialName: clampStr(officialName, 120),
       mask: cleanMask,
       type: clampStr(acct?.type || 'credit', 30),
       subtype: clampStr(acct?.subtype || 'credit card', 40),
