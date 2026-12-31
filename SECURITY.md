@@ -7,30 +7,32 @@ RewardCoach handles personal credit card reward configurations, spending categor
 | Threat | Mitigation |
 | --- | --- |
 | **Cross-user data access** | Every private Firestore collection enforces `ownerId == request.auth.uid` (or `request.auth.uid == userId` on `vaults`) for `get`, `list`, `create`, `update`, and `delete`. Express and MCP handlers verify caller identity before querying with explicit `ownerId` filters. |
-| **Database compromise exposing bank/LLM keys** | SimpleFIN access URLs, Plaid credentials/tokens, and BYOK LLM keys are encrypted client-side in `vaults/{userId}` with PBKDF2-SHA256 + AES-256-GCM. Users may also select **session-only mode** so secrets never touch Firestore at all. |
+| **Database compromise exposing bank/LLM keys** | Plaid `access_token` values are encrypted server-side with **AES-256-GCM** (`src/server/bankTokenCrypto.js`) inside `bankConnections/{connectionId}` (Admin SDK only; all client access denied). Optional BYOK LLM keys are encrypted client-side in `vaults/{userId}` with PBKDF2-SHA256 + AES-256-GCM (or kept in session-only memory). |
 | **Stolen or leaked MCP bearer token** | Plaintext tokens are shown once at creation and stored solely as SHA-256 digests in `mcpTokens` (Admin SDK only). Tokens default to `read` scope, and `DELETE /api/mcp-tokens/:id` revokes the DB record **and** synchronously clears the in-memory TTL cache so subsequent requests fail immediately with `401`. |
 | **Forged JWT / unauthenticated API calls** | `requireFirebaseUser` verifies Firebase ID tokens via `adminAuth.verifyIdToken()` (cryptographic signature validation). Unauthenticated visitors render only the static `WelcomeScreen` with zero Firestore reads or API calls. |
 | **Shared-device / proxy caching of financial responses** | All `/api/*` and `/mcp` responses emit `Cache-Control: no-store`. Only content-hashed static bundles under `/assets/*` use immutable caching; `index.html` uses `no-cache`. |
 | **Server-Side Request Forgery (SSRF)** | SimpleFIN URLs must use `https:` on `simplefin.org` / `*.simplefin.org`. Plaid maps strictly from `sandbox`/`production` to official Plaid HTTPS hosts. Custom LLM URLs require `https://` plus DNS resolution blocking loopback, RFC1918, link-local/metadata, NAT64, ULA, and unspecified IP ranges. |
 | **Schema abuse & 1 MiB document DoS** | `firestore.rules` enforces strict `isValidX(data)` validators on both `create` and `update` with `hasAll`, `hasOnly`, exact types, numeric ranges, enum allowlists, and `.size()` caps on every string, list, and map. |
 | **LLM data retention of financial prompts** | Gemini calls via `@google/genai` pass `store: false` explicitly. The default Built-in Coach makes zero external LLM requests. `llmRouter.js` strips `last4` and user notes from LLM grounding payloads. |
-| **XSS / browser abuse** | `server.js` applies `helmet` with a tight Content Security Policy restricting scripts, frames, fonts, and connections to `'self'` and required Google/Firebase origins, plus `2mb` JSON body limits and `express-rate-limit` on `/api/` and `/mcp`. |
+| **XSS / browser abuse** | `server.js` applies `helmet` with a tight Content Security Policy restricting scripts, frames, fonts, and connections to `'self'`, required Google/Firebase origins, and official Plaid Link origins (`https://cdn.plaid.com`, `https://production.plaid.com`, `https://sandbox.plaid.com`), plus `2mb` JSON body limits and `express-rate-limit` on `/api/` and `/mcp`. |
 
 ## Zero-PII & No-Card-Number Design
 
-- **No PANs, CVVs, or expiration dates**: The `cards` schema stores only product metadata (`name`, `issuer`, `network`, and an optional `last4` capped at 4 characters). UI copy reinforces never entering full card numbers or bank passwords.
+- **No PANs, CVVs, or bank passwords**: The `cards` schema stores only product metadata (`name`, `issuer`, `network`, and an optional `last4` capped at 4 characters). Bank sign-in runs inside Plaid's official OAuth modal — RewardCoach never sees or stores bank usernames or passwords.
 - **No demo/guest accounts or unauthenticated reads**: Signed-out visitors see only the static `WelcomeScreen.jsx` landing page with no sample wallet data, no `localStorage` persistence, and zero Firestore queries.
-- **Minimal server logging**: Backend routes must never log bank access URLs, Plaid secrets, LLM API keys, raw MCP bearer tokens, or raw prompts containing user financial details.
+- **Minimal server logging**: Backend routes must never log Plaid secrets, decrypted access tokens, bank access URLs, LLM API keys, raw MCP bearer tokens, or raw prompts containing user financial details.
 
-## Zero-Knowledge Vault Cryptography
+## Bank Token Encryption & Zero-Knowledge Vault Cryptography
 
-Implemented in `client/src/lib/vaultCrypto.js` using the browser's native Web Crypto API:
-
-- **Key Derivation**: `PBKDF2` with `SHA-256`, **310,000 iterations**, and a cryptographically random **16-byte salt** per save.
-- **Authenticated Encryption**: `AES-256-GCM` with a cryptographically random **12-byte IV** per encryption operation.
-- **Stored Envelope (`vaults/{userId}`)**: Contains only `{ ownerId, version: 1, salt, iv, ciphertext, configuredProviders, updatedAt }`, with `ciphertext` capped at 32,768 characters in Firestore rules.
-- **Key Custody & Session-Only Mode**: The vault passphrase resides strictly in React memory while unlocked (never sent to Express, Firestore, `localStorage`, or `sessionStorage`). Users can alternatively select **Use session-only mode** to keep keys strictly in tab memory with zero Firestore writes.
-- **Transience on Sync / BYOK Chat**: Decrypted credentials travel over HTTPS only for the duration of a single explicit sync or BYOK chat request and are never persisted server-side.
+- **Server-Side Bank Connection Tokens (`src/server/bankTokenCrypto.js`)**:
+  - Plaid `access_token` values exchanged via `POST /api/bank/connect` are encrypted before writing to `bankConnections/{connectionId}` using Node `crypto` **AES-256-GCM** with a 12-byte random IV and SHA-256 key derivation (`BANK_TOKEN_ENCRYPTION_KEY`, falling back to `PLAID_SECRET`).
+  - `sanitizeBankConnection()` strips `encryptedToken`, `cursor`, and `itemId` from every HTTP response.
+  - `DELETE /api/bank/connections/:id` executes best-effort Plaid `/item/remove` revocation before deleting the connection doc.
+- **Client-Side BYOK AI Vault (`client/src/lib/vaultCrypto.js`)**:
+  - **Key Derivation**: `PBKDF2` with `SHA-256`, **310,000 iterations**, and a cryptographically random **16-byte salt** per save.
+  - **Authenticated Encryption**: `AES-256-GCM` with a cryptographically random **12-byte IV** per encryption operation.
+  - **Stored Envelope (`vaults/{userId}`)**: Contains only `{ ownerId, version: 1, salt, iv, ciphertext, configuredProviders, updatedAt }`, with `ciphertext` capped at 32,768 characters in Firestore rules.
+  - **Key Custody & Session-Only Mode**: The vault passphrase resides strictly in React memory while unlocked (never sent to Express, Firestore, `localStorage`, or `sessionStorage`). Users can alternatively select **Use session-only mode** to keep keys strictly in tab memory with zero Firestore writes.
 
 ## MCP Bearer Token Security & Cache Invalidation
 
@@ -44,11 +46,12 @@ Implemented in `client/src/lib/vaultCrypto.js` using the browser's native Web Cr
 
 - **Popup-Only Google Sign-In**: `client/src/lib/firebase.js` uses `signInWithPopup(auth, new GoogleAuthProvider())`, normalizes `127.0.0.1` to `localhost`, and shows standalone-tab guidance when inside embedded iframes or when popups are blocked.
 - **Auth-Gated Subscriptions**: Firestore listeners (`onSnapshot`, `getDoc`) mount strictly inside `onAuthStateChanged` when `user` is non-null, with every query filtered by `where('ownerId', '==', user.uid)`.
-- **Atomic Onboarding Conformance**: Multi-card batch onboarding (`handleAddCardsBatch` in `client/src/App.jsx`) writes exact 17-field `cards` documents and exact `offers` documents conforming strictly to `isValidCard` and `isValidOffer` allowlists.
+- **Atomic Onboarding Conformance**: Multi-card batch onboarding (`handleAddCardsBatch` in `client/src/App.jsx`) and server-side bank account reconciliation (`src/server/bankCardMatcher.js`) write exact 17-field `cards` documents and exact 17-field `offers` documents conforming strictly to `isValidCard` and `isValidOffer` allowlists.
 - **Owner Isolation & Immutability**:
   - `cards`, `transactions`, `offers`, and `coachingActions` enforce `ownerId == request.auth.uid` and lock `ownerId` and `createdAt` via `areImmutableFieldsUnchanged`.
   - `vaults/{userId}` enforces `isOwner(userId)` for `get`/`create`/`update`/`delete`, denies `list` (`allow list: if false;`), locks `ownerId`, and requires `version == 1`.
-  - `mcpTokens/{tokenId}` denies all client access.
+  - `mcpTokens/{tokenId}` denies all client access (`allow read, write: if false;`).
+  - `bankConnections/{connectionId}` denies all client access (`allow read, write: if false;`).
   - Trailing wildcard default deny: `match /{document=**} { allow read, write: if false; }`.
 - **Prototype Notice**: Treat `firestore.rules` as a hardened prototype; perform an independent audit and rules-emulator suite before broad multi-tenant launch.
 

@@ -1,18 +1,11 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import {
-  ClipboardPaste,
-  ExternalLink,
-  FileText,
+  Landmark,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
-  Upload,
-  X,
 } from 'lucide-react';
-import {
-  detectCardMatchFromText,
-  extractTextFromPdfFile,
-} from '../lib/pdfStatementParser.js';
 import {
   Modal,
   categoryLabel,
@@ -22,86 +15,16 @@ import {
   formatShortDate,
 } from './Modal.jsx';
 
-const FORMAT_LABELS = {
-  ofx: 'QFX / OFX file',
-  csv: 'CSV statement',
-  table: 'bank table',
-  statement: 'statement / bank paste',
-  quick: 'quick text list',
-};
-
-const ISSUER_GUIDES = [
-  {
-    match: 'chase',
-    label: 'Chase',
-    url: 'https://www.chase.com',
-    steps: 'Open card → Download account activity (CSV / QFX) or Statements & documents (PDF).',
-  },
-  {
-    match: 'american express',
-    alias: 'amex',
-    label: 'Amex',
-    url: 'https://www.americanexpress.com',
-    steps: 'Statements & Activity → Download (PDF / CSV / Quicken) — or highlight & paste rows.',
-  },
-  {
-    match: 'capital one',
-    label: 'Capital One',
-    url: 'https://www.capitalone.com',
-    steps: 'Open card → View Statements (PDF) or Download Transactions (CSV / QFX).',
-  },
-  {
-    match: 'citi',
-    label: 'Citi',
-    url: 'https://www.citi.com',
-    steps: 'Account Activity → Download (CSV / QFX) or Statements & Documents (PDF).',
-  },
-  {
-    match: 'discover',
-    label: 'Discover',
-    url: 'https://www.discover.com',
-    steps: 'Activity & Statements → Download (CSV / Quicken) or Statements (PDF).',
-  },
-  {
-    match: 'apple',
-    label: 'Apple Card',
-    url: 'https://card.apple.com',
-    steps: 'Wallet app → Card Balance → Monthly Statement → Export Transactions (CSV / PDF).',
-  },
-  {
-    match: 'wells fargo',
-    label: 'Wells Fargo',
-    url: 'https://www.wellsfargo.com',
-    steps: 'Account Activity → Download Account Activity (CSV / QFX) or Statements (PDF).',
-  },
-  {
-    match: 'bank of america',
-    label: 'Bank of America',
-    url: 'https://www.bankofamerica.com',
-    steps: 'Open card → Download (CSV / QFX) or Statements & Documents (PDF).',
-  },
-];
-
-function getRelevantIssuerGuides(cards = []) {
-  const hay = cards.map((c) => `${c.issuer || ''} ${c.name || ''}`.toLowerCase()).join(' | ');
-  const matched = ISSUER_GUIDES.filter(
-    (g) => hay.includes(g.match) || (g.alias && hay.includes(g.alias))
-  );
-  return matched.length > 0 ? matched : ISSUER_GUIDES.slice(0, 4);
-}
-
 export default function BehaviorAuditView({
   cards,
   audit,
   categories,
   inferCategory,
-  parseBankCsv,
-  parseSmartTransactions,
-  autoOpenCsv = false,
-  onClearAutoOpenCsv,
-  onNavigate,
+  bankConnections = [],
+  bankBusy = false,
+  onConnectBank,
+  onSyncBanks,
   onLogPurchase,
-  onImportTransactions,
   onDeleteTransaction,
 }) {
   const merchantId = useId();
@@ -109,23 +32,10 @@ export default function BehaviorAuditView({
   const cardIdInput = useId();
   const categoryId = useId();
   const dateId = useId();
-  const importCardId = useId();
-  const pasteAreaId = useId();
   const filterId = useId();
-  const fileInputRef = useRef(null);
 
   const todayStr = new Date().toISOString().slice(0, 10);
   const [logModalOpen, setLogModalOpen] = useState(false);
-  const [importModalOpen, setImportModalOpen] = useState(false);
-  const [importTab, setImportTab] = useState('paste'); // 'paste' | 'file'
-
-  useEffect(() => {
-    if (autoOpenCsv) {
-      setImportTab('paste');
-      setImportModalOpen(true);
-      onClearAutoOpenCsv?.();
-    }
-  }, [autoOpenCsv, onClearAutoOpenCsv]);
 
   const [merchant, setMerchant] = useState('');
   const [amount, setAmount] = useState('');
@@ -134,44 +44,11 @@ export default function BehaviorAuditView({
   const [date, setDate] = useState(todayStr);
   const [logging, setLogging] = useState(false);
 
-  const [rawImportText, setRawImportText] = useState('');
-  const [importSource, setImportSource] = useState('csv'); // 'csv' | 'manual'
-  const [importCardChoice, setImportCardChoice] = useState(cards[0]?.id || '');
-  const [excludedIds, setExcludedIds] = useState(() => new Set());
-  const [fileStatus, setFileStatus] = useState('');
-  const [fileError, setFileError] = useState('');
-  const [readingFile, setReadingFile] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const [importing, setImporting] = useState(false);
-
   const [searchQuery, setSearchQuery] = useState('');
   const [ledgerFilter, setLedgerFilter] = useState('all');
 
   const activeCardId = cards.some((c) => c.id === cardId) ? cardId : cards[0]?.id || '';
-  const activeImportCardId = cards.some((c) => c.id === importCardChoice)
-    ? importCardChoice
-    : cards[0]?.id || '';
-
-  const smartParseResult = useMemo(() => {
-    if (!rawImportText.trim()) return { format: 'empty', rows: [] };
-    try {
-      if (parseSmartTransactions) {
-        const res = parseSmartTransactions(rawImportText);
-        return { format: res.format, rows: res.rows.slice(0, 200) };
-      }
-      const fallback = parseBankCsv(rawImportText).slice(0, 200);
-      return { format: fallback.length ? 'csv' : 'unknown', rows: fallback };
-    } catch {
-      return { format: 'unknown', rows: [] };
-    }
-  }, [rawImportText, parseSmartTransactions, parseBankCsv]);
-
-  const previewRows = useMemo(
-    () => smartParseResult.rows.filter((r) => !excludedIds.has(r.externalId)),
-    [smartParseResult.rows, excludedIds]
-  );
-
-  const issuerGuides = useMemo(() => getRelevantIssuerGuides(cards), [cards]);
+  const hasBankConnected = bankConnections.length > 0;
 
   const sortedTransactions = useMemo(
     () =>
@@ -228,100 +105,10 @@ export default function BehaviorAuditView({
     }
   };
 
-  const resetImportModalState = () => {
-    setRawImportText('');
-    setExcludedIds(new Set());
-    setFileStatus('');
-    setFileError('');
-  };
-
-  const handleFileSelected = async (file) => {
-    if (!file) return;
-    setFileError('');
-    setExcludedIds(new Set());
-    const lowerName = String(file.name || '').toLowerCase();
-    const isPdf = lowerName.endsWith('.pdf') || file.type === 'application/pdf';
-
-    if (isPdf) {
-      setReadingFile(true);
-      setFileStatus(`Reading ${file.name} locally on your device...`);
-      try {
-        const extracted = await extractTextFromPdfFile(file);
-        if (!extracted.trim()) {
-          setFileError('This PDF appears to be a scanned image without selectable text. Try pasting from your bank page instead.');
-          setFileStatus('');
-          return;
-        }
-        setRawImportText(extracted);
-        setImportSource('csv');
-        setFileStatus(`Read ${file.name} privately in your browser (file was never uploaded).`);
-        const matched = detectCardMatchFromText(extracted, file.name, cards);
-        if (matched) setImportCardChoice(matched);
-      } catch {
-        setFileError('Could not read that PDF. If it is password-protected, try pasting transactions from your bank website.');
-        setFileStatus('');
-      } finally {
-        setReadingFile(false);
-      }
-      return;
-    }
-
-    try {
-      const text = await file.text();
-      setRawImportText(text);
-      setImportSource('csv');
-      setFileStatus(`Loaded ${file.name} locally.`);
-      const matched = detectCardMatchFromText(text, file.name, cards);
-      if (matched) setImportCardChoice(matched);
-    } catch {
-      setFileError('Could not read that file. Try dropping a PDF, CSV, or QFX file.');
-    }
-  };
-
-  const handleImportSubmit = async () => {
-    if (!previewRows.length || !activeImportCardId) return;
-    setImporting(true);
-    try {
-      const selectedCard = cards.find((c) => c.id === activeImportCardId);
-      const batch = previewRows.map((row, idx) => ({
-        cardId: activeImportCardId,
-        cardName: clampStr(selectedCard?.name || 'Card', 100),
-        merchant: clampStr(row.merchant || 'Merchant', 160),
-        category: clampStr(row.category || inferCategory(row.merchant || ''), 50),
-        amount: Math.min(1000000, Math.max(-1000000, Number(row.amount) || 0)),
-        date: clampStr(row.date || todayStr, 20),
-        source: importSource,
-        externalId: clampStr(row.externalId || `imp-${row.date}-${idx}`, 120),
-      }));
-      const ok = await onImportTransactions(batch);
-      if (ok) {
-        resetImportModalState();
-        setImportModalOpen(false);
-      }
-    } finally {
-      setImporting(false);
-    }
-  };
-
-  const removePreviewRow = (extId) => {
-    setExcludedIds((prev) => {
-      const next = new Set(prev);
-      next.add(extId);
-      return next;
-    });
-  };
-
-  const openImportModal = (tab = 'paste') => {
-    setImportTab(tab);
-    setFileError('');
-    setImportModalOpen(true);
-  };
-
   const totalSpent = audit.totalSpentUsd || 0;
   const totalEarned = audit.totalEarnedUsd || 0;
   const totalMissed = audit.totalMissedUsd || 0;
   const annualizedLeak = audit.annualizedMissedUsd || 0;
-  const formatLabel = FORMAT_LABELS[smartParseResult.format] || 'text';
 
   return (
     <div className="stack" style={{ gap: 22 }}>
@@ -334,17 +121,30 @@ export default function BehaviorAuditView({
         </div>
         {sortedTransactions.length > 0 && (
           <div className="row">
+            {hasBankConnected ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={bankBusy}
+                onClick={() => onSyncBanks?.(null)}
+              >
+                <RefreshCw size={15} aria-hidden="true" />
+                <span>{bankBusy ? 'Syncing...' : 'Sync now'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={bankBusy}
+                onClick={() => onConnectBank?.(null)}
+              >
+                <Landmark size={15} aria-hidden="true" />
+                <span>Connect bank</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => openImportModal('paste')}
-            >
-              <Upload size={15} aria-hidden="true" />
-              <span>Import purchases</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
               onClick={() => setLogModalOpen(true)}
             >
               <Plus size={15} aria-hidden="true" />
@@ -355,49 +155,49 @@ export default function BehaviorAuditView({
       </div>
 
       {sortedTransactions.length === 0 ? (
-        <section className="panel" style={{ padding: '40px 24px', textAlign: 'center' }}>
-          <div className="stack" style={{ alignItems: 'center', gap: 10, maxWidth: 480, margin: '0 auto' }}>
+        <section className="panel" style={{ padding: '44px 24px', textAlign: 'center' }}>
+          <div className="stack" style={{ alignItems: 'center', gap: 10, maxWidth: 440, margin: '0 auto' }}>
             <h2 style={{ fontSize: 19, fontWeight: 600, letterSpacing: '-0.02em' }}>
-              See where you&apos;re missing rewards
+              {hasBankConnected
+                ? 'Your bank is connected'
+                : 'Connect your bank to audit missed rewards'}
             </h2>
             <p className="small secondary">
-              Paste transactions straight from your bank website, drop a monthly PDF statement, or
-              upload a QFX / CSV — everything parses privately on your device.
+              {hasBankConnected
+                ? 'Pull your latest credit card purchases to see where a different card earns more.'
+                : 'Sign in directly with your bank once. We import your cards and transactions automatically with read-only access.'}
             </p>
-            <div className="row" style={{ justifyContent: 'center', marginTop: 6 }}>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => openImportModal('paste')}
-              >
-                <ClipboardPaste size={15} aria-hidden="true" />
-                <span>Paste from bank</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => openImportModal('file')}
-              >
-                <FileText size={15} aria-hidden="true" />
-                <span>Drop PDF / CSV</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => setLogModalOpen(true)}
-              >
-                <Plus size={15} aria-hidden="true" />
-                <span>Log one</span>
-              </button>
+            <div className="row" style={{ justifyContent: 'center', marginTop: 8 }}>
+              {hasBankConnected ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={bankBusy}
+                  onClick={() => onSyncBanks?.(null)}
+                >
+                  <RefreshCw size={15} aria-hidden="true" />
+                  <span>{bankBusy ? 'Syncing...' : 'Sync transactions now'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={bankBusy}
+                  onClick={() => onConnectBank?.(null)}
+                >
+                  <Landmark size={15} aria-hidden="true" />
+                  <span>Connect your bank</span>
+                </button>
+              )}
             </div>
-            {onNavigate && (
+            {cards.length > 0 && (
               <button
                 type="button"
                 className="btn-link small"
                 style={{ marginTop: 4 }}
-                onClick={() => onNavigate('banks')}
+                onClick={() => setLogModalOpen(true)}
               >
-                Or set up automatic bank sync
+                Or log a purchase manually
               </button>
             )}
           </div>
@@ -439,7 +239,7 @@ export default function BehaviorAuditView({
                 <h2 className="panel-title">Top categories</h2>
               </div>
               {!audit.topCategories || audit.topCategories.length === 0 ? (
-                <p className="small muted">Log or import transactions to see your spending mix.</p>
+                <p className="small muted">Connect your bank or log a purchase to see your spending mix.</p>
               ) : (
                 <div className="stack-sm" style={{ gap: 12 }}>
                   {audit.topCategories.slice(0, 6).map((cat) => {
@@ -696,7 +496,7 @@ export default function BehaviorAuditView({
         </>
       )}
 
-      {/* Log Purchase Modal */}
+      {/* Compact Manual Log Purchase Modal */}
       <Modal
         isOpen={logModalOpen}
         onClose={() => setLogModalOpen(false)}
@@ -803,250 +603,6 @@ export default function BehaviorAuditView({
             </div>
           </div>
         </form>
-      </Modal>
-
-      {/* Universal Import Purchases Modal */}
-      <Modal
-        isOpen={importModalOpen}
-        onClose={() => setImportModalOpen(false)}
-        title="Import purchases"
-        subtitle="Parsed 100% locally in your browser — files and pasted text are never uploaded to be read."
-        maxWidth={600}
-        footer={
-          <>
-            <button type="button" className="btn btn-secondary" onClick={() => setImportModalOpen(false)}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!previewRows.length || !activeImportCardId || importing || readingFile}
-              onClick={handleImportSubmit}
-            >
-              <Upload size={14} aria-hidden="true" />
-              <span>
-                {importing
-                  ? 'Importing...'
-                  : `Import ${previewRows.length} ${previewRows.length === 1 ? 'purchase' : 'purchases'}`}
-              </span>
-            </button>
-          </>
-        }
-      >
-        <div className="stack">
-          <div className="tab-bar" role="tablist" aria-label="Import method" style={{ alignSelf: 'flex-start' }}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={importTab === 'paste'}
-              className={`tab-btn ${importTab === 'paste' ? 'active' : ''}`}
-              onClick={() => setImportTab('paste')}
-            >
-              Paste from bank
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={importTab === 'file'}
-              className={`tab-btn ${importTab === 'file' ? 'active' : ''}`}
-              onClick={() => setImportTab('file')}
-            >
-              Drop file (PDF, CSV, QFX)
-            </button>
-          </div>
-
-          {importTab === 'paste' ? (
-            <div className="field">
-              <label htmlFor={pasteAreaId} className="field-label">
-                Copy &amp; paste transactions (no download needed)
-              </label>
-              <textarea
-                id={pasteAreaId}
-                className="textarea"
-                style={{ fontSize: 13, minHeight: 118 }}
-                value={rawImportText}
-                onChange={(e) => {
-                  setRawImportText(e.target.value);
-                  setExcludedIds(new Set());
-                  setImportSource('manual');
-                  setFileError('');
-                }}
-                placeholder={'Highlight recent transactions on Chase, Amex, or Capital One and paste here — or type quick lines:\nWhole Foods $92, Sweetgreen $18.50, Shell Gas $48'}
-              />
-            </div>
-          ) : (
-            <div className="stack-sm">
-              <div
-                className={`dropzone ${dragging ? 'dragging' : ''}`}
-                role="button"
-                tabIndex={0}
-                onClick={() => fileInputRef.current?.click()}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    fileInputRef.current?.click();
-                  }
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragging(true);
-                }}
-                onDragLeave={() => setDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragging(false);
-                  const file = e.dataTransfer.files?.[0];
-                  if (file) handleFileSelected(file);
-                }}
-              >
-                <Upload size={18} style={{ marginBottom: 4, color: 'var(--brand-primary)' }} aria-hidden="true" />
-                <div style={{ fontWeight: 500, fontSize: 13.5 }}>
-                  {readingFile
-                    ? 'Reading PDF locally on your device...'
-                    : 'Drop a monthly PDF statement, QFX, or CSV'}
-                </div>
-                <div className="small muted">Bill payments and credits are skipped automatically</div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".pdf,.csv,.ofx,.qfx,.qbo,text/csv,application/pdf"
-                  className="sr-only"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleFileSelected(f);
-                    e.target.value = '';
-                  }}
-                />
-              </div>
-
-              {fileStatus && !fileError && (
-                <div className="small positive" role="status">{fileStatus}</div>
-              )}
-              {fileError && (
-                <div className="small danger" role="alert">{fileError}</div>
-              )}
-
-              <details className="advanced-details" style={{ marginTop: 4 }}>
-                <summary>
-                  <span>Where do I download statements for my cards?</span>
-                </summary>
-                <div className="advanced-details-body bank-guide-list">
-                  {issuerGuides.map((guide) => (
-                    <div key={guide.label} className="bank-guide-row">
-                      <div className="row-between" style={{ gap: 8 }}>
-                        <strong style={{ fontSize: 13 }}>{guide.label}</strong>
-                        <a
-                          href={guide.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="btn-link small"
-                        >
-                          <span>Open {guide.label}</span>
-                          <ExternalLink size={11} aria-hidden="true" />
-                        </a>
-                      </div>
-                      <div className="small muted">{guide.steps}</div>
-                    </div>
-                  ))}
-                </div>
-              </details>
-            </div>
-          )}
-
-          {rawImportText.trim() && (
-            <div className="stack-sm">
-              <div className="row-between">
-                <div
-                  role="status"
-                  className={`small ${previewRows.length > 0 ? 'positive' : 'danger'}`}
-                  style={{ fontWeight: 500 }}
-                >
-                  {previewRows.length > 0
-                    ? `Detected ${previewRows.length} ${previewRows.length === 1 ? 'purchase' : 'purchases'} from ${formatLabel}.`
-                    : 'No purchases recognized yet — include a merchant and dollar amount.'}
-                </div>
-                {rawImportText.trim() && (
-                  <button
-                    type="button"
-                    className="btn-link small"
-                    onClick={resetImportModalState}
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-
-              {previewRows.length > 0 && (
-                <div className="import-preview-list" aria-label="Detected purchases preview">
-                  {previewRows.slice(0, 50).map((row) => (
-                    <div key={row.externalId} className="import-preview-row">
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div className="import-preview-title">{row.merchant}</div>
-                        <div className="small muted num">
-                          {formatShortDate(row.date)} · {categoryLabel(row.category, categories)}
-                        </div>
-                      </div>
-                      <div className="row" style={{ gap: 6, flexWrap: 'nowrap', flexShrink: 0 }}>
-                        <span className="num" style={{ fontWeight: 600, fontSize: 13 }}>
-                          {formatCurrency(row.amount)}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-icon"
-                          style={{ width: 26, height: 26 }}
-                          aria-label={`Exclude ${row.merchant}`}
-                          onClick={() => removePreviewRow(row.externalId)}
-                        >
-                          <X size={13} aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                  {previewRows.length > 50 && (
-                    <div className="small muted" style={{ padding: '6px 10px' }}>
-                      + {previewRows.length - 50} more purchases will be imported.
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="field">
-            <label htmlFor={importCardId} className="field-label">
-              Assign purchases to card
-            </label>
-            <select
-              id={importCardId}
-              className="select"
-              value={activeImportCardId}
-              onChange={(e) => setImportCardChoice(e.target.value)}
-              disabled={!cards.length}
-            >
-              {cards.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {onNavigate && (
-            <div className="row-between small muted" style={{ borderTop: '1px solid var(--border-hairline)', paddingTop: 10 }}>
-              <span>Want hands-free daily syncing?</span>
-              <button
-                type="button"
-                className="btn-link small"
-                onClick={() => {
-                  setImportModalOpen(false);
-                  onNavigate('banks');
-                }}
-              >
-                Set up automatic bank sync
-              </button>
-            </div>
-          )}
-        </div>
       </Modal>
     </div>
   );

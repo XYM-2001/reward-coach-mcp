@@ -5,9 +5,10 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Landmark,
+  RefreshCw,
   Send,
   Tag,
-  Upload,
   X,
 } from 'lucide-react';
 import CardPickerGrid from './CardPickerGrid.jsx';
@@ -85,6 +86,10 @@ export default function QuickAskCoach({
   apiFetch,
   onNavigate,
   onToast,
+  bankConnections = [],
+  bankBusy = false,
+  onConnectBank,
+  onSyncBanks,
 }) {
   const merchantId = useId();
   const amountId = useId();
@@ -332,7 +337,7 @@ export default function QuickAskCoach({
     await sendQuestion(chatInput);
   };
 
-  // Effortless inline multi-select onboarding for empty wallets
+  // Effortless inline multi-select onboarding or 1-click bank import for empty wallets
   if (cards.length === 0) {
     return (
       <div className="stack" style={{ gap: 20 }}>
@@ -340,10 +345,20 @@ export default function QuickAskCoach({
           <div>
             <h1 className="page-title">Pick the cards in your wallet</h1>
             <p className="page-subtitle">
-              Select everything you carry to get instant picks. Never enter card numbers or bank
-              logins.
+              Connect your bank to import cards and spending automatically, or select cards below.
             </p>
           </div>
+          {onConnectBank && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={bankBusy}
+              onClick={() => onConnectBank(null)}
+            >
+              <Landmark size={15} aria-hidden="true" />
+              <span>Connect your bank</span>
+            </button>
+          )}
         </div>
 
         <section className="panel">
@@ -360,6 +375,7 @@ export default function QuickAskCoach({
   }
 
   const userHasChatted = messages.some((m) => m.role === 'user');
+  const hasBankConnected = bankConnections.length > 0;
 
   return (
     <div className="stack" style={{ gap: 20 }}>
@@ -375,18 +391,25 @@ export default function QuickAskCoach({
       {transactions.length === 0 && !dismissedCsvHint && (
         <div className="subtle-next-step" role="region" aria-label="Next step">
           <div className="row" style={{ gap: 8 }}>
-            <Upload size={14} style={{ color: 'var(--brand-primary)', flexShrink: 0 }} aria-hidden="true" />
+            {hasBankConnected ? (
+              <RefreshCw size={14} style={{ color: 'var(--brand-primary)', flexShrink: 0 }} aria-hidden="true" />
+            ) : (
+              <Landmark size={14} style={{ color: 'var(--brand-primary)', flexShrink: 0 }} aria-hidden="true" />
+            )}
             <span className="small secondary">
-              Paste from your bank, drop a PDF statement, or import CSV to spot missed rewards.
+              {hasBankConnected
+                ? 'Your bank is linked. Sync transactions to spot missed rewards.'
+                : 'Connect your bank to automatically track spending and spot missed rewards.'}
             </span>
           </div>
           <div className="row" style={{ gap: 6 }}>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={() => onNavigate('audit-csv')}
+              disabled={bankBusy}
+              onClick={() => (hasBankConnected ? onSyncBanks?.(null) : onConnectBank?.(null))}
             >
-              Import purchases
+              {hasBankConnected ? 'Sync now' : 'Connect bank'}
             </button>
             <button
               type="button"

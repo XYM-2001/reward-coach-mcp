@@ -23,10 +23,14 @@ import {
   auditTransactions,
   buildCoachingPlan,
   answerQuickQuestion,
-  parseBankCsv,
-  parseSmartTransactions,
   parseBankOffersText,
 } from '../../src/shared/rewardsEngine.js';
+import {
+  clearOAuthQueryParam,
+  consumePendingPlaidToken,
+  openPlaidLink,
+  savePendingPlaidToken,
+} from './lib/plaidLink.js';
 import {
   OperationType,
   auth,
@@ -64,9 +68,8 @@ const VALID_REDEMPTION_MODES = new Set([
 
 export default function App() {
   const [activeView, setActiveView] = useState('coach');
-  const [connectTab, setConnectTab] = useState('assistants');
+  const [connectTab, setConnectTab] = useState('banks');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [autoOpenCsv, setAutoOpenCsv] = useState(false);
   const [autoOpenCustomCard, setAutoOpenCustomCard] = useState(false);
 
   const [user, setUser] = useState(null);
@@ -78,6 +81,14 @@ export default function App() {
   const [transactions, setTransactions] = useState([]);
   const [offers, setOffers] = useState([]);
   const [coachingActions, setCoachingActions] = useState([]);
+
+  // Server-managed Plaid Link bank connections
+  const [bankConfigured, setBankConfigured] = useState(null);
+  const [bankEnv, setBankEnv] = useState(null);
+  const [bankConnections, setBankConnections] = useState([]);
+  const [bankLoading, setBankLoading] = useState(false);
+  const [bankBusy, setBankBusy] = useState(false);
+  const oauthResumedRef = useRef(false);
 
   // Zero-knowledge vault state lives strictly in React memory.
   const [vaultMeta, setVaultMeta] = useState(null);
@@ -118,6 +129,12 @@ export default function App() {
     setTransactions([]);
     setOffers([]);
     setCoachingActions([]);
+    setBankConfigured(null);
+    setBankEnv(null);
+    setBankConnections([]);
+    setBankLoading(false);
+    setBankBusy(false);
+    oauthResumedRef.current = false;
     setVaultMeta(null);
     setVaultPassphrase('');
     setVaultSecrets(null);
@@ -125,11 +142,6 @@ export default function App() {
   }, []);
 
   const navigateTo = useCallback((viewId) => {
-    if (viewId === 'audit-csv') {
-      setActiveView('audit');
-      setAutoOpenCsv(true);
-      return;
-    }
     if (viewId === 'wallet-custom') {
       setActiveView('wallet');
       setAutoOpenCustomCard(true);
@@ -140,7 +152,7 @@ export default function App() {
       setConnectTab('models');
       return;
     }
-    if (viewId === 'banks') {
+    if (viewId === 'banks' || viewId === 'audit-csv') {
       setActiveView('connect');
       setConnectTab('banks');
       return;
@@ -279,7 +291,10 @@ export default function App() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data?.error || `Request failed (${res.status}).`);
+      const err = new Error(data?.error || `Request failed (${res.status}).`);
+      err.status = res.status;
+      err.code = data?.code || '';
+      throw err;
     }
     return data;
   }, []);
@@ -625,34 +640,206 @@ export default function App() {
     [ensureAuthenticated, buildScoredTxRecord, showToast, reportFirestoreError]
   );
 
-  const handleImportTransactions = useCallback(
-    async (rows) => {
-      const authed = await ensureAuthenticated();
-      if (!authed || !rows.length) return false;
-      const existingExt = new Set(transactions.map((t) => t.externalId).filter(Boolean));
-      const fresh = rows.filter((r) => !r.externalId || !existingExt.has(r.externalId));
-      if (!fresh.length) {
-        showToast('All CSV rows are already imported.');
-        return true;
-      }
+  const refreshBankConnections = useCallback(async () => {
+    if (!auth.currentUser) return null;
+    setBankLoading(true);
+    try {
+      const data = await apiFetch('/api/bank/connections');
+      setBankConfigured(Boolean(data?.configured));
+      setBankEnv(data?.env || null);
+      setBankConnections(Array.isArray(data?.connections) ? data.connections : []);
+      return data;
+    } catch {
+      return null;
+    } finally {
+      setBankLoading(false);
+    }
+  }, [apiFetch]);
+
+  useEffect(() => {
+    if (user?.uid) {
+      refreshBankConnections();
+    }
+  }, [user?.uid, refreshBankConnections]);
+
+  const completePlaidConnect = useCallback(
+    async (publicToken, metadata) => {
+      setBankBusy(true);
       try {
-        const chunkSize = 400;
-        for (let i = 0; i < fresh.length; i += chunkSize) {
-          const batch = writeBatch(db);
-          fresh.slice(i, i + chunkSize).forEach((row) => {
-            const ref = doc(collection(db, 'transactions'));
-            batch.set(ref, buildScoredTxRecord(authed.uid, row));
-          });
-          await batch.commit();
+        const res = await apiFetch('/api/bank/connect', {
+          method: 'POST',
+          body: JSON.stringify({
+            publicToken,
+            institutionId: metadata?.institution?.institution_id || '',
+            institutionName: metadata?.institution?.name || 'Connected Bank',
+            accounts: Array.isArray(metadata?.accounts) ? metadata.accounts : [],
+          }),
+        });
+        await refreshBankConnections();
+        const bankName = res?.connection?.institutionName || metadata?.institution?.name || 'your bank';
+        if (res?.syncPending) {
+          showToast(`Connected ${bankName} — tap Sync now in a moment as transactions finish loading.`);
+        } else {
+          const parts = [];
+          if (res?.addedCardsCount > 0) {
+            parts.push(`added ${res.addedCardsCount} ${res.addedCardsCount === 1 ? 'card' : 'cards'}`);
+          }
+          if (res?.syncedCount > 0) {
+            parts.push(`synced ${res.syncedCount} ${res.syncedCount === 1 ? 'purchase' : 'purchases'}`);
+          }
+          showToast(parts.length ? `Connected ${bankName} — ${parts.join(' and ')}.` : `Connected ${bankName}.`);
         }
-        showToast(`Imported ${fresh.length} purchases (${rows.length - fresh.length} duplicates skipped).`);
         return true;
       } catch (err) {
-        reportFirestoreError(err, OperationType.WRITE, 'transactions', 'Could not import CSV rows.');
+        showToast(err?.message || 'Could not finish connecting your bank.', 'error');
+        return false;
+      } finally {
+        setBankBusy(false);
+      }
+    },
+    [apiFetch, refreshBankConnections, showToast]
+  );
+
+  const handleConnectBank = useCallback(
+    async (reconnectConnectionId = null) => {
+      const authed = await ensureAuthenticated();
+      if (!authed) return false;
+      if (bankConfigured === false) {
+        navigateTo('banks');
+        showToast('Activate Plaid credentials on your server to enable live bank login.');
+        return false;
+      }
+      setBankBusy(true);
+      try {
+        const res = await apiFetch('/api/bank/link-token', {
+          method: 'POST',
+          body: JSON.stringify(reconnectConnectionId ? { connectionId: reconnectConnectionId } : {}),
+        });
+        const linkToken = res?.linkToken;
+        if (!linkToken) throw new Error('Missing link token from server.');
+        setBankConfigured(true);
+        setBankEnv(res?.env || null);
+        savePendingPlaidToken(linkToken);
+
+        await openPlaidLink({
+          linkToken,
+          onSuccess: (publicToken, metadata) => {
+            consumePendingPlaidToken();
+            completePlaidConnect(publicToken, metadata);
+          },
+          onExit: (err) => {
+            consumePendingPlaidToken();
+            setBankBusy(false);
+            if (err?.display_message) {
+              showToast(err.display_message, 'error');
+            }
+          },
+        });
+        return true;
+      } catch (err) {
+        setBankBusy(false);
+        if (err?.status === 503 || err?.code === 'PLAID_NOT_CONFIGURED') {
+          setBankConfigured(false);
+          navigateTo('banks');
+          showToast('Activate Plaid credentials on your server to enable live bank login.');
+          return false;
+        }
+        showToast(err?.message || 'Could not open bank sign-in.', 'error');
         return false;
       }
     },
-    [ensureAuthenticated, transactions, buildScoredTxRecord, showToast, reportFirestoreError]
+    [ensureAuthenticated, bankConfigured, navigateTo, showToast, apiFetch, completePlaidConnect]
+  );
+
+  // Resume Plaid Link OAuth redirect flows if ?oauth_state_id=... is present on return
+  useEffect(() => {
+    if (!user?.uid || oauthResumedRef.current || typeof window === 'undefined') return;
+    if (!window.location.search.includes('oauth_state_id=')) return;
+    oauthResumedRef.current = true;
+    const pendingToken = consumePendingPlaidToken();
+    const redirectUri = window.location.href;
+    clearOAuthQueryParam();
+    if (!pendingToken) return;
+
+    setBankBusy(true);
+    openPlaidLink({
+      linkToken: pendingToken,
+      receivedRedirectUri: redirectUri,
+      onSuccess: (publicToken, metadata) => {
+        completePlaidConnect(publicToken, metadata);
+      },
+      onExit: (err) => {
+        setBankBusy(false);
+        if (err?.display_message) showToast(err.display_message, 'error');
+      },
+    }).catch((err) => {
+      setBankBusy(false);
+      showToast(err?.message || 'Could not resume bank sign-in.', 'error');
+    });
+  }, [user?.uid, completePlaidConnect, showToast]);
+
+  const handleSyncBanks = useCallback(
+    async (connectionId = null) => {
+      const authed = await ensureAuthenticated();
+      if (!authed) return false;
+      setBankBusy(true);
+      try {
+        const res = await apiFetch('/api/bank/sync', {
+          method: 'POST',
+          body: JSON.stringify(connectionId ? { connectionId } : {}),
+        });
+        if (Array.isArray(res?.connections)) {
+          setBankConnections(res.connections);
+        } else {
+          await refreshBankConnections();
+        }
+        if (res?.needsReauth) {
+          showToast('One or more banks need you to sign in again.', 'error');
+        } else if (res?.syncPending) {
+          showToast('Transactions are still preparing. Try syncing again shortly.');
+        } else {
+          const synced = Number(res?.syncedCount || 0);
+          showToast(
+            synced > 0
+              ? `Synced ${synced} new ${synced === 1 ? 'purchase' : 'purchases'}.`
+              : 'Already up to date.'
+          );
+        }
+        return true;
+      } catch (err) {
+        if (err?.status === 503 || err?.code === 'PLAID_NOT_CONFIGURED') {
+          setBankConfigured(false);
+          navigateTo('banks');
+        }
+        showToast(err?.message || 'Could not sync bank transactions.', 'error');
+        return false;
+      } finally {
+        setBankBusy(false);
+      }
+    },
+    [ensureAuthenticated, apiFetch, refreshBankConnections, navigateTo, showToast]
+  );
+
+  const handleDisconnectBank = useCallback(
+    async (connection) => {
+      const authed = await ensureAuthenticated();
+      if (!authed || !connection?.id) return false;
+      setBankBusy(true);
+      try {
+        await apiFetch(`/api/bank/connections/${encodeURIComponent(connection.id)}`, {
+          method: 'DELETE',
+        });
+        setBankConnections((prev) => prev.filter((c) => c.id !== connection.id));
+        showToast(`Disconnected ${connection.institutionName || 'bank'}.`);
+        return true;
+      } catch (err) {
+        showToast(err?.message || 'Could not disconnect bank.', 'error');
+        return false;
+      } finally {
+        setBankBusy(false);
+      }
+    },
+    [ensureAuthenticated, apiFetch, showToast]
   );
 
   const handleDeleteTransaction = useCallback(
@@ -1061,6 +1248,10 @@ export default function App() {
               apiFetch={apiFetch}
               onNavigate={navigateTo}
               onToast={showToast}
+              bankConnections={bankConnections}
+              bankBusy={bankBusy}
+              onConnectBank={handleConnectBank}
+              onSyncBanks={handleSyncBanks}
             />
           )}
 
@@ -1087,13 +1278,11 @@ export default function App() {
                 audit={audit}
                 categories={CATEGORIES}
                 inferCategory={inferCategory}
-                parseBankCsv={parseBankCsv}
-                parseSmartTransactions={parseSmartTransactions}
-                autoOpenCsv={autoOpenCsv}
-                onClearAutoOpenCsv={() => setAutoOpenCsv(false)}
-                onNavigate={navigateTo}
+                bankConnections={bankConnections}
+                bankBusy={bankBusy}
+                onConnectBank={handleConnectBank}
+                onSyncBanks={handleSyncBanks}
                 onLogPurchase={handleLogPurchase}
-                onImportTransactions={handleImportTransactions}
                 onDeleteTransaction={handleDeleteTransaction}
               />
             )}
@@ -1116,9 +1305,16 @@ export default function App() {
               <ConnectView
                 activeTab={connectTab}
                 onChangeTab={setConnectTab}
-                onNavigate={navigateTo}
                 user={user}
-                cards={cards}
+                bankConfigured={bankConfigured}
+                bankEnv={bankEnv}
+                bankConnections={bankConnections}
+                bankLoading={bankLoading}
+                bankBusy={bankBusy}
+                onConnectBank={handleConnectBank}
+                onReconnectBank={handleConnectBank}
+                onSyncBanks={handleSyncBanks}
+                onDisconnectBank={handleDisconnectBank}
                 vaultMeta={vaultMeta}
                 vaultUnlocked={vaultUnlocked}
                 vaultSecrets={vaultSecrets}

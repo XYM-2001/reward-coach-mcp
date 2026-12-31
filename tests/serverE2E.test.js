@@ -10,6 +10,7 @@ function createMockDb(seed = {}) {
     offers: new Map(Object.entries(seed.offers || {})),
     coachingActions: new Map(Object.entries(seed.coachingActions || {})),
     mcpTokens: new Map(Object.entries(seed.mcpTokens || {})),
+    bankConnections: new Map(Object.entries(seed.bankConnections || {})),
   };
   let seq = 1;
 
@@ -36,6 +37,9 @@ function createMockDb(seed = {}) {
     async update(partial) {
       const prev = map.get(id) || {};
       map.set(id, { ...prev, ...partial });
+    },
+    async delete() {
+      map.delete(id);
     },
   });
 
@@ -83,6 +87,12 @@ function createMockDb(seed = {}) {
       return {
         set(ref, data) {
           ops.push(() => ref.set(data));
+        },
+        update(ref, partial) {
+          ops.push(() => ref.update(partial));
+        },
+        delete(ref) {
+          ops.push(() => ref.delete());
         },
         async commit() {
           for (const op of ops) await op();
@@ -272,6 +282,8 @@ describe('HTTP server and Streamable HTTP MCP E2E', () => {
     assert.match(csp, /https:\/\/www\.gstatic\.com/);
     assert.match(csp, /https:\/\/apis\.google\.com/);
     assert.match(csp, /https:\/\/accounts\.google\.com/);
+    assert.match(csp, /https:\/\/cdn\.plaid\.com/);
+    assert.match(csp, /https:\/\/production\.plaid\.com/);
     assert.equal(res.headers.get('cross-origin-opener-policy'), 'same-origin-allow-popups');
   });
 
@@ -586,6 +598,326 @@ describe('HTTP server and Streamable HTTP MCP E2E', () => {
       assert.equal(queryCount, 2, 'Expected revoked token to re-check DB and reject immediately');
     } finally {
       clearMcpTokenCache();
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+});
+
+describe('Bank token crypto, card matcher, and 1-click Plaid Link endpoints', () => {
+  const OWNER_UID = 'user-bank-1';
+  const OTHER_UID = 'user-bank-2';
+
+  it('encrypts and decrypts bank secrets with AES-256-GCM and rejects tampering', async () => {
+    const { encryptBankSecret, decryptBankSecret } = await import('../src/server/bankTokenCrypto.js');
+    const env = encryptBankSecret('access-production-secret-token', 'my-encryption-key');
+    assert.equal(env.encVersion, 1);
+    assert.ok(env.iv && env.authTag && env.ciphertext);
+    assert.ok(!JSON.stringify(env).includes('access-production-secret-token'));
+
+    const plain = decryptBankSecret(env, 'my-encryption-key');
+    assert.equal(plain, 'access-production-secret-token');
+
+    assert.throws(() => decryptBankSecret(env, 'wrong-key'));
+    const tampered = { ...env, ciphertext: Buffer.from('corrupted-data').toString('base64') };
+    assert.throws(() => decryptBankSecret(tampered, 'my-encryption-key'));
+  });
+
+  it('matches known bank credit cards accurately and ignores generic names', async () => {
+    const { matchCatalogCard } = await import('../src/server/bankCardMatcher.js');
+    assert.equal(matchCatalogCard('Chase', 'Freedom Unlimited')?.catalogId, 'chase-freedom-unlimited');
+    assert.equal(
+      matchCatalogCard('American Express', 'Blue Cash Preferred')?.catalogId,
+      'amex-blue-cash-preferred'
+    );
+    assert.equal(
+      matchCatalogCard('Chase', 'Sapphire Preferred')?.catalogId,
+      'chase-sapphire-preferred'
+    );
+    assert.equal(matchCatalogCard('Amex', 'Gold Card')?.catalogId, 'amex-gold');
+    assert.equal(matchCatalogCard('Chase', 'Chase Credit Card'), null);
+    assert.equal(matchCatalogCard('Local Credit Union', 'Platinum Rewards'), null);
+  });
+
+  it('returns configured: false and 503 PLAID_NOT_CONFIGURED when server Plaid keys are unset', async () => {
+    const uncfgDb = createMockDb();
+    const uncfgApp = createApp({
+      db: uncfgDb,
+      plaidConfig: null,
+      requireFirebaseUser: (req, res, next) => {
+        if (req.headers.authorization === 'Bearer test-user') {
+          req.user = { uid: OWNER_UID };
+          return next();
+        }
+        return res.status(401).json({ error: 'Unauthorized' });
+      },
+    });
+    const srv = await new Promise((resolve) => {
+      const s = uncfgApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      const connRes = await fetch(`${url}/api/bank/connections`, {
+        headers: { Authorization: 'Bearer test-user' },
+      });
+      assert.equal(connRes.status, 200);
+      assert.deepEqual(await connRes.json(), { configured: false, env: null, connections: [] });
+
+      const linkRes = await fetch(`${url}/api/bank/link-token`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-user', 'Content-Type': 'application/json' },
+      });
+      assert.equal(linkRes.status, 503);
+      const linkBody = await linkRes.json();
+      assert.equal(linkBody.code, 'PLAID_NOT_CONFIGURED');
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it('handles full link -> connect -> auto-match/create -> sync -> PRODUCT_NOT_READY -> disconnect lifecycle', async () => {
+    const bankDb = createMockDb({
+      cards: {
+        'card-csp': {
+          ownerId: OWNER_UID,
+          name: 'Chase Sapphire Preferred',
+          issuer: 'Chase',
+          network: 'Visa',
+          last4: '',
+          annualFee: 95,
+          rewardCurrency: 'Chase Ultimate Rewards',
+          pointValueCents: 2.0,
+          pointsBalance: 0,
+          redemptionMode: 'transfer_partners',
+          multipliers: { dining: 3, travel: 2, other: 1 },
+          monthlyCaps: {},
+          welcomeBonus: { active: false },
+          transferPartners: ['World of Hyatt'],
+          notes: '',
+        },
+      },
+    });
+
+    const PLAIN_TOKEN_1 = 'access-prod-secret-chase-999';
+    const PLAIN_TOKEN_2 = 'access-prod-secret-amex-888';
+    const removedCalls = [];
+    let syncPhase = 0;
+
+    const mockPlaid = {
+      async createPlaidLinkToken({ accessToken }) {
+        return {
+          linkToken: accessToken ? 'link-update-token' : 'link-new-token',
+          expiration: '2027-01-01T00:00:00Z',
+        };
+      },
+      async exchangePlaidPublicToken({ publicToken }) {
+        if (publicToken === 'pub-pending') {
+          return { accessToken: PLAIN_TOKEN_2, itemId: 'item-amex-pending' };
+        }
+        return { accessToken: PLAIN_TOKEN_1, itemId: 'item-chase-1' };
+      },
+      async syncPlaidTransactions({ accessToken, cursor }) {
+        if (accessToken === PLAIN_TOKEN_2) {
+          const err = new Error('PRODUCT_NOT_READY');
+          err.plaidCode = 'PRODUCT_NOT_READY';
+          throw err;
+        }
+        syncPhase += 1;
+        if (syncPhase === 1) {
+          return {
+            accounts: [
+              { id: 'acc-csp', name: 'Sapphire Preferred', mask: '4242', type: 'credit', subtype: 'credit card' },
+              { id: 'acc-bcp', name: 'Blue Cash Preferred', mask: '1008', type: 'credit', subtype: 'credit card' },
+              { id: 'acc-chk', name: 'Total Checking', mask: '9999', type: 'depository', subtype: 'checking' },
+            ],
+            transactions: [
+              {
+                externalId: 'plaid_tx1',
+                accountId: 'acc-csp',
+                accountName: 'Sapphire Preferred',
+                accountMask: '4242',
+                accountType: 'credit',
+                merchant: 'Sweetgreen',
+                category: 'dining',
+                amount: 22.5,
+                date: '2026-12-20',
+                source: 'plaid',
+              },
+              {
+                externalId: 'plaid_tx2',
+                accountId: 'acc-bcp',
+                accountName: 'Blue Cash Preferred',
+                accountMask: '1008',
+                accountType: 'credit',
+                merchant: 'Whole Foods',
+                category: 'groceries',
+                amount: 100,
+                date: '2026-12-21',
+                source: 'plaid',
+              },
+            ],
+            removedIds: [],
+            nextCursor: 'cursor-1',
+            hasMore: false,
+          };
+        }
+        assert.equal(cursor, 'cursor-1');
+        return {
+          accounts: [
+            { id: 'acc-csp', name: 'Sapphire Preferred', mask: '4242', type: 'credit', subtype: 'credit card' },
+          ],
+          transactions: [
+            {
+              externalId: 'plaid_tx2', // duplicate
+              accountId: 'acc-bcp',
+              accountName: 'Blue Cash Preferred',
+              accountMask: '1008',
+              accountType: 'credit',
+              merchant: 'Whole Foods',
+              category: 'groceries',
+              amount: 100,
+              date: '2026-12-21',
+              source: 'plaid',
+            },
+            {
+              externalId: 'plaid_tx3',
+              accountId: 'acc-csp',
+              accountName: 'Sapphire Preferred',
+              accountMask: '4242',
+              accountType: 'credit',
+              merchant: 'Shell Gas',
+              category: 'gas',
+              amount: 45,
+              date: '2026-12-22',
+              source: 'plaid',
+            },
+          ],
+          removedIds: ['plaid_tx1'],
+          nextCursor: 'cursor-2',
+          hasMore: false,
+        };
+      },
+      async removePlaidItem({ accessToken }) {
+        removedCalls.push(accessToken);
+        return { removed: true };
+      },
+    };
+
+    const app = createApp({
+      db: bankDb,
+      plaidConfig: {
+        clientId: 'cid-test',
+        secret: 'sec-test',
+        env: 'production',
+        encryptionSecret: 'enc-key-test',
+      },
+      plaid: mockPlaid,
+      requireFirebaseUser: (req, res, next) => {
+        if (req.headers.authorization === 'Bearer owner') {
+          req.user = { uid: OWNER_UID };
+          return next();
+        }
+        if (req.headers.authorization === 'Bearer other') {
+          req.user = { uid: OTHER_UID };
+          return next();
+        }
+        return res.status(401).json({ error: 'Unauthorized' });
+      },
+    });
+
+    const srv = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      // 1. Mint link token
+      const linkRes = await fetch(`${url}/api/bank/link-token`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(linkRes.status, 200);
+      const linkData = await linkRes.json();
+      assert.equal(linkData.linkToken, 'link-new-token');
+      assert.equal(linkData.env, 'production');
+
+      // 2. Connect bank -> matches CSP & backfills last4, creates BCP + Disney credit, skips checking
+      const connRes = await fetch(`${url}/api/bank/connect`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          publicToken: 'pub-chase',
+          institutionId: 'ins_chase',
+          institutionName: 'Chase',
+          accounts: [],
+        }),
+      });
+      assert.equal(connRes.status, 201);
+      const connBody = await connRes.json();
+      assert.equal(connBody.addedCardsCount, 1);
+      assert.equal(connBody.addedCreditsCount, 1);
+      assert.equal(connBody.syncedCount, 2);
+      assert.equal(connBody.syncPending, false);
+      assert.ok(!JSON.stringify(connBody).includes(PLAIN_TOKEN_1));
+
+      // Verify stored token is encrypted and plaintext never persisted
+      const storedConn = bankDb.store.bankConnections.get(connBody.connection.id);
+      assert.ok(storedConn?.encryptedToken?.ciphertext);
+      assert.ok(!JSON.stringify(storedConn).includes(PLAIN_TOKEN_1));
+
+      // Verify CSP last4 backfilled and checking account ignored
+      assert.equal(bankDb.store.cards.get('card-csp').last4, '4242');
+      assert.equal(bankDb.store.cards.size, 2);
+      const offersList = [...bankDb.store.offers.values()];
+      assert.ok(offersList.some((o) => o.title.includes('Disney') && o.rewardAmount === 10));
+
+      // Verify exact 17 fields on auto-created card (firestore.rules compliance)
+      const createdCard = [...bankDb.store.cards.entries()].find(([id]) => id !== 'card-csp')[1];
+      assert.equal(Object.keys(createdCard).length, 17);
+
+      // 3. Incremental sync: skips duplicate plaid_tx2, adds plaid_tx3, removes plaid_tx1
+      const syncRes = await fetch(`${url}/api/bank/sync`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ connectionId: connBody.connection.id }),
+      });
+      assert.equal(syncRes.status, 200);
+      const syncBody = await syncRes.json();
+      assert.equal(syncBody.syncedCount, 1);
+      assert.equal(syncBody.skippedCount, 1);
+      const txExtIds = [...bankDb.store.transactions.values()].map((t) => t.externalId).sort();
+      assert.deepEqual(txExtIds, ['plaid_tx2', 'plaid_tx3']);
+
+      // 4. PRODUCT_NOT_READY still returns 201 and saves syncing connection
+      const pendRes = await fetch(`${url}/api/bank/connect`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          publicToken: 'pub-pending',
+          institutionId: 'ins_amex',
+          institutionName: 'American Express',
+          accounts: [],
+        }),
+      });
+      assert.equal(pendRes.status, 201);
+      const pendBody = await pendRes.json();
+      assert.equal(pendBody.syncPending, true);
+      assert.equal(pendBody.connection.status, 'syncing');
+
+      // 5. Cross-user delete returns 404; owner delete revokes Plaid item and deletes doc
+      const crossDel = await fetch(`${url}/api/bank/connections/${connBody.connection.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer other' },
+      });
+      assert.equal(crossDel.status, 404);
+
+      const delRes = await fetch(`${url}/api/bank/connections/${connBody.connection.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer owner' },
+      });
+      assert.equal(delRes.status, 200);
+      assert.deepEqual(removedCalls, [PLAIN_TOKEN_1]);
+      assert.equal(bankDb.store.bankConnections.has(connBody.connection.id), false);
+    } finally {
       await new Promise((resolve) => srv.close(resolve));
     }
   });

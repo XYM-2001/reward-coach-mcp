@@ -15,9 +15,12 @@ import {
   claimSimplefinToken,
   createPlaidLinkToken,
   exchangePlaidPublicToken,
+  removePlaidItem,
   syncPlaidTransactions,
   syncSimplefinTransactions,
 } from './src/server/bankAdapters.js';
+import { decryptBankSecret, encryptBankSecret } from './src/server/bankTokenCrypto.js';
+import { reconcileBankAccountsWithWallet } from './src/server/bankCardMatcher.js';
 import { runCoachChat } from './src/server/llmRouter.js';
 import { handleMcpRequest } from './src/server/mcpServer.js';
 import { auditTransactions } from './src/shared/rewardsEngine.js';
@@ -31,6 +34,24 @@ export function createApp(deps = {}) {
   const authMcp = deps.authenticateMcpToken || ((req) => authenticateMcpToken(req, { db }));
   const requireUser = deps.requireFirebaseUser || requireFirebaseUser;
   const handleMcp = deps.handleMcpRequest || ((req, res, auth) => handleMcpRequest(req, res, auth, { db }));
+  const plaid = {
+    createPlaidLinkToken: deps.plaid?.createPlaidLinkToken || createPlaidLinkToken,
+    exchangePlaidPublicToken: deps.plaid?.exchangePlaidPublicToken || exchangePlaidPublicToken,
+    syncPlaidTransactions: deps.plaid?.syncPlaidTransactions || syncPlaidTransactions,
+    removePlaidItem: deps.plaid?.removePlaidItem || removePlaidItem,
+  };
+  const getServerPlaidConfig = () => {
+    if (Object.hasOwn(deps, 'plaidConfig')) return deps.plaidConfig || null;
+    const clientId = String(process.env.PLAID_CLIENT_ID || '').trim();
+    const secret = String(process.env.PLAID_SECRET || '').trim();
+    if (!clientId || !secret) return null;
+    const env = String(process.env.PLAID_ENV || 'production').trim().toLowerCase() === 'sandbox'
+      ? 'sandbox'
+      : 'production';
+    const redirectUri = String(process.env.PLAID_REDIRECT_URI || '').trim() || undefined;
+    const encryptionSecret = String(process.env.BANK_TOKEN_ENCRYPTION_KEY || '').trim() || secret;
+    return { clientId, secret, env, redirectUri, encryptionSecret };
+  };
 
   const app = express();
   app.set('trust proxy', 1);
@@ -45,6 +66,7 @@ export function createApp(deps = {}) {
           'https://apis.google.com',
           'https://www.gstatic.com',
           'https://*.firebaseapp.com',
+          'https://cdn.plaid.com',
         ],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
@@ -56,9 +78,16 @@ export function createApp(deps = {}) {
           'https://*.firebaseapp.com',
           'https://apis.google.com',
           'https://accounts.google.com',
+          'https://cdn.plaid.com',
+          'https://production.plaid.com',
+          'https://sandbox.plaid.com',
           'wss://*.firebaseio.com',
         ],
-        frameSrc: ['https://*.firebaseapp.com', 'https://accounts.google.com'],
+        frameSrc: [
+          'https://*.firebaseapp.com',
+          'https://accounts.google.com',
+          'https://cdn.plaid.com',
+        ],
         imgSrc: ["'self'", 'data:', 'https:'],
       },
     },
@@ -119,13 +148,76 @@ export function createApp(deps = {}) {
     return { cards, transactions, offers, completedKeys };
   }
 
-  async function importNormalizedTransactions({ uid, incoming, cardMapping = {} }) {
-    const { cards, transactions: existingTxs, offers } = await loadUserCollections(uid, {
+  function sanitizeBankConnection(docId, data = {}) {
+    return {
+      id: docId,
+      institutionName: String(data.institutionName || 'Bank'),
+      institutionId: String(data.institutionId || ''),
+      accounts: Array.isArray(data.accounts)
+        ? data.accounts.map((a) => ({
+            id: String(a.id || ''),
+            name: String(a.name || ''),
+            mask: String(a.mask || ''),
+            type: String(a.type || ''),
+            subtype: String(a.subtype || ''),
+            cardId: String(a.cardId || ''),
+            cardName: String(a.cardName || ''),
+          }))
+        : [],
+      status: ['connected', 'syncing', 'needs_reauth'].includes(data.status) ? data.status : 'connected',
+      lastSyncedAt: data.lastSyncedAt || null,
+      createdAt: data.createdAt || null,
+    };
+  }
+
+  function mergeBankAccounts(metadataAccounts = [], syncAccounts = []) {
+    const byId = new Map();
+    for (const raw of [...(Array.isArray(metadataAccounts) ? metadataAccounts : []), ...(Array.isArray(syncAccounts) ? syncAccounts : [])]) {
+      const id = String(raw?.id || raw?.account_id || '').trim();
+      if (!id) continue;
+      const prev = byId.get(id) || {};
+      byId.set(id, {
+        id,
+        name: String(raw?.name || raw?.official_name || prev.name || 'Account').trim(),
+        mask: String(raw?.mask || prev.mask || '').trim(),
+        type: String(raw?.type || prev.type || '').trim(),
+        subtype: String(raw?.subtype || prev.subtype || '').trim(),
+      });
+    }
+    return [...byId.values()];
+  }
+
+  async function importNormalizedTransactions({
+    uid,
+    incoming,
+    cardMapping = {},
+    removedExternalIds = [],
+  }) {
+    const { cards, transactions: loadedTxs, offers } = await loadUserCollections(uid, {
       cards: true,
       transactions: true,
       offers: true,
       actions: false,
     });
+
+    const removedSet = new Set((Array.isArray(removedExternalIds) ? removedExternalIds : []).filter(Boolean));
+    let existingTxs = loadedTxs;
+    if (removedSet.size > 0) {
+      const toDelete = loadedTxs.filter((t) => t.externalId && removedSet.has(t.externalId) && t.id);
+      if (toDelete.length > 0) {
+        const chunkSize = 400;
+        for (let i = 0; i < toDelete.length; i += chunkSize) {
+          const batch = db.batch();
+          for (const txDoc of toDelete.slice(i, i + chunkSize)) {
+            batch.delete(db.collection('transactions').doc(txDoc.id));
+          }
+          await batch.commit();
+        }
+        const deletedIds = new Set(toDelete.map((t) => t.id));
+        existingTxs = loadedTxs.filter((t) => !deletedIds.has(t.id));
+      }
+    }
+
     const existingExternalIds = new Set(existingTxs.map((t) => t.externalId).filter(Boolean));
     const cardById = new Map(cards.map((c) => [c.id, c]));
 
@@ -139,11 +231,18 @@ export function createApp(deps = {}) {
       }
       const mappedCardId = cardMapping?.[tx.accountId]
         || cardMapping?.[tx.accountName]
-        || cardMapping?.default
         || '';
+      const cleanMask = String(tx.accountMask || '').replace(/\D/g, '').slice(-4);
+      const maskMatchedCard = !mappedCardId && cleanMask
+        ? cards.find((c) => c.last4 && c.last4 === cleanMask) || null
+        : null;
+      const defaultCardId = cardMapping?.default || '';
       const matchedCard = mappedCardId && cardById.has(mappedCardId)
         ? cardById.get(mappedCardId)
-        : (cards[0] || null);
+        : maskMatchedCard
+          || (defaultCardId && cardById.has(defaultCardId) ? cardById.get(defaultCardId) : null)
+          || cards[0]
+          || null;
 
       deduped.push({
         ...tx,
@@ -377,6 +476,371 @@ export function createApp(deps = {}) {
       return res.json({ ...imported, accounts, nextCursor, hasMore });
     } catch (err) {
       return res.status(400).json({ error: err?.message || 'Plaid sync failed.' });
+    }
+  });
+
+  // Consumer 1-click Plaid Link bank connection endpoints (encrypted server-side in bankConnections)
+  app.get('/api/bank/connections', requireUser, async (req, res) => {
+    try {
+      const plaidCfg = getServerPlaidConfig();
+      const snap = await db
+        .collection('bankConnections')
+        .where('ownerId', '==', req.user.uid)
+        .get();
+      const connections = snap.docs
+        .map((d) => sanitizeBankConnection(d.id, d.data()))
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      return res.json({
+        configured: Boolean(plaidCfg),
+        env: plaidCfg?.env || null,
+        connections,
+      });
+    } catch (err) {
+      console.error('[GET /api/bank/connections]', err?.code || err?.name || 'error');
+      return res.status(500).json({ error: 'Failed to load bank connections.' });
+    }
+  });
+
+  app.post('/api/bank/link-token', requireUser, async (req, res) => {
+    const plaidCfg = getServerPlaidConfig();
+    if (!plaidCfg) {
+      return res.status(503).json({
+        error: 'Live bank sign-in is not configured on this server yet.',
+        code: 'PLAID_NOT_CONFIGURED',
+        configured: false,
+      });
+    }
+    try {
+      let accessToken;
+      const connectionId = req.body?.connectionId ? String(req.body.connectionId).trim() : '';
+      if (connectionId) {
+        const snap = await db.collection('bankConnections').doc(connectionId).get();
+        if (!snap.exists || snap.data()?.ownerId !== req.user.uid) {
+          return res.status(404).json({ error: 'Bank connection not found.' });
+        }
+        accessToken = decryptBankSecret(snap.data()?.encryptedToken, plaidCfg.encryptionSecret);
+      }
+
+      const result = await plaid.createPlaidLinkToken({
+        clientId: plaidCfg.clientId,
+        secret: plaidCfg.secret,
+        env: plaidCfg.env,
+        uid: req.user.uid,
+        redirectUri: plaidCfg.redirectUri,
+        accessToken,
+      });
+      return res.json({
+        linkToken: result.linkToken,
+        expiration: result.expiration,
+        env: plaidCfg.env,
+      });
+    } catch (err) {
+      console.error('[POST /api/bank/link-token]', err?.plaidCode || err?.name || 'error');
+      return res.status(400).json({ error: err?.message || 'Failed to start bank sign-in.' });
+    }
+  });
+
+  app.post('/api/bank/connect', requireUser, async (req, res) => {
+    const plaidCfg = getServerPlaidConfig();
+    if (!plaidCfg) {
+      return res.status(503).json({
+        error: 'Live bank sign-in is not configured on this server yet.',
+        code: 'PLAID_NOT_CONFIGURED',
+        configured: false,
+      });
+    }
+    const publicToken = String(req.body?.publicToken || '').trim();
+    if (!publicToken) {
+      return res.status(400).json({ error: 'Plaid publicToken is required.' });
+    }
+
+    try {
+      const institutionName = String(req.body?.institutionName || 'Connected Bank').trim().slice(0, 120) || 'Connected Bank';
+      const institutionId = String(req.body?.institutionId || '').trim().slice(0, 64);
+      const metadataAccounts = Array.isArray(req.body?.accounts) ? req.body.accounts : [];
+
+      const { accessToken, itemId } = await plaid.exchangePlaidPublicToken({
+        clientId: plaidCfg.clientId,
+        secret: plaidCfg.secret,
+        env: plaidCfg.env,
+        publicToken,
+      });
+
+      let syncPending = false;
+      let syncAccounts = [];
+      let syncTransactions = [];
+      let removedIds = [];
+      let nextCursor = null;
+
+      try {
+        const synced = await plaid.syncPlaidTransactions({
+          clientId: plaidCfg.clientId,
+          secret: plaidCfg.secret,
+          env: plaidCfg.env,
+          accessToken,
+        });
+        syncAccounts = synced.accounts || [];
+        syncTransactions = synced.transactions || [];
+        removedIds = synced.removedIds || [];
+        nextCursor = synced.nextCursor || null;
+      } catch (syncErr) {
+        if (syncErr?.plaidCode === 'PRODUCT_NOT_READY') {
+          syncPending = true;
+        } else {
+          throw syncErr;
+        }
+      }
+
+      const mergedAccounts = mergeBankAccounts(metadataAccounts, syncAccounts);
+      const { cards: existingCards, offers: existingOffers } = await loadUserCollections(req.user.uid, {
+        cards: true,
+        transactions: false,
+        offers: true,
+        actions: false,
+      });
+
+      const reconciled = await reconcileBankAccountsWithWallet({
+        db,
+        uid: req.user.uid,
+        institutionName,
+        bankAccounts: mergedAccounts,
+        existingCards,
+        existingOffers,
+      });
+
+      const encryptedToken = encryptBankSecret(accessToken, plaidCfg.encryptionSecret);
+      const nowIso = new Date().toISOString();
+
+      const existingConnSnap = await db
+        .collection('bankConnections')
+        .where('ownerId', '==', req.user.uid)
+        .get();
+      const matchingDoc = existingConnSnap.docs.find((d) => {
+        const data = d.data() || {};
+        if (itemId && data.itemId === itemId) return true;
+        if (institutionId && data.institutionId === institutionId) return true;
+        return false;
+      });
+
+      const prevData = matchingDoc ? matchingDoc.data() || {} : {};
+      const connRecord = {
+        ownerId: req.user.uid,
+        itemId: String(itemId || prevData.itemId || '').slice(0, 128),
+        institutionId,
+        institutionName,
+        accounts: reconciled.linkedAccounts,
+        accountCardMap: { ...(prevData.accountCardMap || {}), ...reconciled.accountCardMap },
+        encryptedToken,
+        cursor: nextCursor,
+        status: syncPending ? 'syncing' : 'connected',
+        lastSyncedAt: syncPending ? (prevData.lastSyncedAt || null) : nowIso,
+        createdAt: prevData.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+
+      let connId;
+      if (matchingDoc) {
+        connId = matchingDoc.id;
+        await db.collection('bankConnections').doc(connId).set(connRecord);
+      } else {
+        const addedRef = await db.collection('bankConnections').add(connRecord);
+        connId = addedRef.id;
+      }
+
+      let imported = { syncedCount: 0, skippedCount: 0, summary: null };
+      if (syncTransactions.length > 0 || removedIds.length > 0) {
+        imported = await importNormalizedTransactions({
+          uid: req.user.uid,
+          incoming: syncTransactions,
+          cardMapping: connRecord.accountCardMap,
+          removedExternalIds: removedIds,
+        });
+      }
+
+      return res.status(201).json({
+        connection: sanitizeBankConnection(connId, connRecord),
+        addedCardsCount: reconciled.addedCardsCount,
+        addedCreditsCount: reconciled.addedCreditsCount,
+        syncedCount: imported.syncedCount,
+        skippedCount: imported.skippedCount,
+        syncPending,
+        summary: imported.summary,
+      });
+    } catch (err) {
+      console.error('[POST /api/bank/connect]', err?.plaidCode || err?.name || 'error');
+      return res.status(400).json({ error: err?.message || 'Failed to connect bank account.' });
+    }
+  });
+
+  app.post('/api/bank/sync', requireUser, async (req, res) => {
+    const plaidCfg = getServerPlaidConfig();
+    if (!plaidCfg) {
+      return res.status(503).json({
+        error: 'Live bank sign-in is not configured on this server yet.',
+        code: 'PLAID_NOT_CONFIGURED',
+        configured: false,
+      });
+    }
+
+    try {
+      const requestedId = req.body?.connectionId ? String(req.body.connectionId).trim() : '';
+      let targetDocs = [];
+      if (requestedId) {
+        const snap = await db.collection('bankConnections').doc(requestedId).get();
+        if (!snap.exists || snap.data()?.ownerId !== req.user.uid) {
+          return res.status(404).json({ error: 'Bank connection not found.' });
+        }
+        targetDocs = [snap];
+      } else {
+        const snap = await db
+          .collection('bankConnections')
+          .where('ownerId', '==', req.user.uid)
+          .get();
+        targetDocs = snap.docs;
+      }
+
+      let connectionsSynced = 0;
+      let totalSynced = 0;
+      let totalSkipped = 0;
+      let totalAddedCards = 0;
+      let totalAddedCredits = 0;
+      let syncPending = false;
+      let needsReauth = false;
+      let lastSummary = null;
+
+      for (const docSnap of targetDocs) {
+        const data = docSnap.data() || {};
+        const ref = db.collection('bankConnections').doc(docSnap.id);
+        const nowIso = new Date().toISOString();
+
+        let accessToken;
+        try {
+          accessToken = decryptBankSecret(data.encryptedToken, plaidCfg.encryptionSecret);
+        } catch {
+          await ref.update({ status: 'needs_reauth', updatedAt: nowIso });
+          needsReauth = true;
+          continue;
+        }
+
+        let synced;
+        try {
+          synced = await plaid.syncPlaidTransactions({
+            clientId: plaidCfg.clientId,
+            secret: plaidCfg.secret,
+            env: plaidCfg.env,
+            accessToken,
+            cursor: data.cursor || undefined,
+          });
+        } catch (syncErr) {
+          if (syncErr?.plaidCode === 'ITEM_LOGIN_REQUIRED') {
+            await ref.update({ status: 'needs_reauth', updatedAt: nowIso });
+            needsReauth = true;
+            continue;
+          }
+          if (syncErr?.plaidCode === 'PRODUCT_NOT_READY') {
+            await ref.update({ status: 'syncing', updatedAt: nowIso });
+            syncPending = true;
+            continue;
+          }
+          throw syncErr;
+        }
+
+        const mergedAccounts = mergeBankAccounts(data.accounts, synced.accounts);
+        const { cards: existingCards, offers: existingOffers } = await loadUserCollections(req.user.uid, {
+          cards: true,
+          transactions: false,
+          offers: true,
+          actions: false,
+        });
+        const reconciled = await reconcileBankAccountsWithWallet({
+          db,
+          uid: req.user.uid,
+          institutionName: data.institutionName || 'Bank',
+          bankAccounts: mergedAccounts,
+          existingCards,
+          existingOffers,
+        });
+
+        const nextMap = { ...(data.accountCardMap || {}), ...reconciled.accountCardMap };
+        const imported = await importNormalizedTransactions({
+          uid: req.user.uid,
+          incoming: synced.transactions || [],
+          cardMapping: nextMap,
+          removedExternalIds: synced.removedIds || [],
+        });
+
+        await ref.update({
+          accounts: reconciled.linkedAccounts,
+          accountCardMap: nextMap,
+          cursor: synced.nextCursor || data.cursor || null,
+          status: 'connected',
+          lastSyncedAt: nowIso,
+          updatedAt: nowIso,
+        });
+
+        connectionsSynced += 1;
+        totalSynced += imported.syncedCount;
+        totalSkipped += imported.skippedCount;
+        totalAddedCards += reconciled.addedCardsCount;
+        totalAddedCredits += reconciled.addedCreditsCount;
+        lastSummary = imported.summary;
+      }
+
+      const freshSnap = await db
+        .collection('bankConnections')
+        .where('ownerId', '==', req.user.uid)
+        .get();
+      const connections = freshSnap.docs
+        .map((d) => sanitizeBankConnection(d.id, d.data()))
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+      return res.json({
+        connectionsSynced,
+        syncedCount: totalSynced,
+        skippedCount: totalSkipped,
+        addedCardsCount: totalAddedCards,
+        addedCreditsCount: totalAddedCredits,
+        syncPending,
+        needsReauth,
+        connections,
+        summary: lastSummary,
+      });
+    } catch (err) {
+      console.error('[POST /api/bank/sync]', err?.plaidCode || err?.name || 'error');
+      return res.status(400).json({ error: err?.message || 'Bank sync failed.' });
+    }
+  });
+
+  app.delete('/api/bank/connections/:connectionId', requireUser, async (req, res) => {
+    try {
+      const connectionId = String(req.params.connectionId || '').trim();
+      const ref = db.collection('bankConnections').doc(connectionId);
+      const snap = await ref.get();
+      if (!snap.exists || snap.data()?.ownerId !== req.user.uid) {
+        return res.status(404).json({ error: 'Bank connection not found.' });
+      }
+
+      const plaidCfg = getServerPlaidConfig();
+      const encryptedToken = snap.data()?.encryptedToken;
+      if (plaidCfg && encryptedToken) {
+        try {
+          const accessToken = decryptBankSecret(encryptedToken, plaidCfg.encryptionSecret);
+          await plaid.removePlaidItem({
+            clientId: plaidCfg.clientId,
+            secret: plaidCfg.secret,
+            env: plaidCfg.env,
+            accessToken,
+          });
+        } catch {
+          // Best-effort remote revoke; always complete local disconnect
+        }
+      }
+
+      await ref.delete();
+      return res.json({ ok: true, id: connectionId });
+    } catch (err) {
+      console.error('[DELETE /api/bank/connections]', err?.code || err?.name || 'error');
+      return res.status(500).json({ error: 'Failed to disconnect bank account.' });
     }
   });
 

@@ -196,7 +196,9 @@ async function plaidPost(env, path, body) {
   if (!response.ok) {
     const code = data?.error_code || `HTTP_${response.status}`;
     const msg = data?.error_message || 'Plaid API request failed.';
-    throw new Error(`Plaid error (${code}): ${msg}`);
+    const err = new Error(`Plaid error (${code}): ${msg}`);
+    err.plaidCode = code;
+    throw err;
   }
   return data;
 }
@@ -220,19 +222,41 @@ function mapPlaidCategory(tx, merchant) {
   return 'other';
 }
 
-export async function createPlaidLinkToken({ clientId, secret, env = 'sandbox', uid }) {
+export async function createPlaidLinkToken({
+  clientId,
+  secret,
+  env = 'production',
+  uid,
+  redirectUri,
+  accessToken,
+}) {
   const { cid, sec } = validatePlaidCreds(clientId, secret);
   if (!uid) throw new Error('Authenticated user ID is required.');
 
-  const data = await plaidPost(env, '/link/token/create', {
+  const payload = {
     client_id: cid,
     secret: sec,
     user: { client_user_id: String(uid) },
     client_name: 'RewardCoach',
-    products: ['transactions'],
     country_codes: ['US'],
     language: 'en',
-  });
+  };
+
+  if (accessToken) {
+    // Update/reconnect mode omits products and account_filters per Plaid Link spec
+    payload.access_token = String(accessToken).trim();
+  } else {
+    payload.products = ['transactions'];
+    payload.account_filters = {
+      credit: { account_subtypes: ['all'] },
+    };
+  }
+
+  if (redirectUri) {
+    payload.redirect_uri = String(redirectUri).trim();
+  }
+
+  const data = await plaidPost(env, '/link/token/create', payload);
 
   return {
     linkToken: data.link_token,
@@ -240,7 +264,21 @@ export async function createPlaidLinkToken({ clientId, secret, env = 'sandbox', 
   };
 }
 
-export async function exchangePlaidPublicToken({ clientId, secret, env = 'sandbox', publicToken }) {
+export async function removePlaidItem({ clientId, secret, env = 'production', accessToken }) {
+  const { cid, sec } = validatePlaidCreds(clientId, secret);
+  const token = String(accessToken || '').trim();
+  if (!token) throw new Error('Plaid accessToken is required.');
+
+  await plaidPost(env, '/item/remove', {
+    client_id: cid,
+    secret: sec,
+    access_token: token,
+  });
+
+  return { removed: true };
+}
+
+export async function exchangePlaidPublicToken({ clientId, secret, env = 'production', publicToken }) {
   const { cid, sec } = validatePlaidCreds(clientId, secret);
   const pub = String(publicToken || '').trim();
   if (!pub) throw new Error('Plaid publicToken is required.');
@@ -257,7 +295,9 @@ export async function exchangePlaidPublicToken({ clientId, secret, env = 'sandbo
   };
 }
 
-export async function syncPlaidTransactions({ clientId, secret, env = 'sandbox', accessToken, cursor }) {
+const SKIPPED_NON_CREDIT_TYPES = new Set(['depository', 'loan', 'investment']);
+
+export async function syncPlaidTransactions({ clientId, secret, env = 'production', accessToken, cursor }) {
   const { cid, sec } = validatePlaidCreds(clientId, secret);
   const token = String(accessToken || '').trim();
   if (!token) throw new Error('Plaid accessToken is required.');
@@ -268,6 +308,7 @@ export async function syncPlaidTransactions({ clientId, secret, env = 'sandbox',
   const maxPages = 10;
   const rawAccountsMap = new Map();
   const transactions = [];
+  const removedIds = [];
 
   while (hasMore && pages < maxPages) {
     pages += 1;
@@ -297,6 +338,10 @@ export async function syncPlaidTransactions({ clientId, secret, env = 'sandbox',
     const added = Array.isArray(data?.added) ? data.added : [];
     for (const tx of added) {
       if (tx?.pending) continue;
+      const acctInfo = rawAccountsMap.get(tx.account_id);
+      const acctType = String(acctInfo?.type || '').toLowerCase();
+      if (SKIPPED_NON_CREDIT_TYPES.has(acctType)) continue;
+
       const rawAmount = Number(tx?.amount);
       // In Plaid, positive amounts represent money leaving the account (purchases)
       if (!Number.isFinite(rawAmount) || rawAmount <= 0) continue;
@@ -305,18 +350,26 @@ export async function syncPlaidTransactions({ clientId, secret, env = 'sandbox',
       if (!merchant || PAYMENT_DESCRIPTION_RE.test(merchant)) continue;
 
       const date = String(tx?.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
-      const acctInfo = rawAccountsMap.get(tx.account_id);
 
       transactions.push({
         externalId: `plaid_${tx.transaction_id}`,
         accountId: tx.account_id || '',
         accountName: acctInfo?.name || '',
+        accountMask: acctInfo?.mask || '',
+        accountType: acctInfo?.type || '',
         merchant,
         category: mapPlaidCategory(tx, merchant),
         amount: round2(rawAmount),
         date,
         source: 'plaid',
       });
+    }
+
+    const removed = Array.isArray(data?.removed) ? data.removed : [];
+    for (const rem of removed) {
+      if (rem?.transaction_id) {
+        removedIds.push(`plaid_${rem.transaction_id}`);
+      }
     }
 
     currentCursor = data?.next_cursor || currentCursor;
@@ -326,6 +379,7 @@ export async function syncPlaidTransactions({ clientId, secret, env = 'sandbox',
   return {
     accounts: [...rawAccountsMap.values()],
     transactions,
+    removedIds,
     nextCursor: currentCursor || null,
     hasMore,
   };

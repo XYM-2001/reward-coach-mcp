@@ -89,10 +89,10 @@ export default function WelcomeScreen({
 
           <div className="welcome-pillars">
             <div className="welcome-pillar">
-              <div className="welcome-pillar-title">Private by design</div>
+              <div className="welcome-pillar-title">Read-only bank security</div>
               <div className="welcome-pillar-desc">
-                Never enter card numbers or bank logins. Optional bank sync and AI keys are
-                encrypted on your device before saving.
+                Sign in directly with your bank via Plaid — RewardCoach never sees your bank
+                password or full card numbers.
               </div>
             </div>
             <div className="welcome-pillar">

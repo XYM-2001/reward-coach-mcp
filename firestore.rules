@@ -81,6 +81,9 @@ rules_version = '2';
 // 6. Collection: mcpTokens/{tokenId}
 //    - Server Admin SDK only (SHA-256 hashed bearer tokens). Denied to all clients.
 //
+// 7. Collection: bankConnections/{connectionId}
+//    - Server Admin SDK only (AES-256-GCM encrypted Plaid access tokens & sync cursors). Denied to all clients.
+//
 // Access Matrix:
 // - cards/{cardId}
 //     get, list: owner (resource.data.ownerId == request.auth.uid)
@@ -108,6 +111,8 @@ rules_version = '2';
 //     create:      owner (isOwner(userId) && request.resource.data.ownerId == userId) + isValidVault
 //     update:      owner (isOwner(userId)) + immutable [ownerId] + isValidVault
 // - mcpTokens/{tokenId}
+//     read, write: denied (false — Admin SDK only)
+// - bankConnections/{connectionId}
 //     read, write: denied (false — Admin SDK only)
 // - /{document=**}
 //     read, write: denied (false — default deny)
@@ -384,6 +389,10 @@ service cloud.firestore {
     }
 
     match /mcpTokens/{tokenId} {
+      allow read, write: if false;
+    }
+
+    match /bankConnections/{connectionId} {
       allow read, write: if false;
     }
 

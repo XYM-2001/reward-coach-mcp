@@ -66,43 +66,45 @@ flowchart TD
 Unauthenticated visitors render only `WelcomeScreen.jsx` — no demo forms, no sample data, and zero Firestore reads or listeners. After Google Sign-In (`onAuthStateChanged`), the client mounts owner-scoped real-time listeners (`where('ownerId', '==', uid)`):
 
 1. **Home (`QuickAskCoach.jsx`, eagerly loaded)**:
-   - Empty wallet (`cards.length === 0`): renders inline multi-select `CardPickerGrid.jsx` to pick multiple cards and atomically seed cards + built-in recurring credits in chunked `writeBatch` commits (exact 17-field `isValidCard` + `isValidOffer` payloads).
-   - Populated wallet: shows live merchant/amount picker (`useDeferredValue` for non-blocking typing), **Your best card by category** cheat sheet when blank, 1-click `Log swipe`, top-3 **Worth fixing** list, and **Ask coach** chat (shows model dropdown only when a BYOK key is unlocked).
+   - Empty wallet (`cards.length === 0`): offers a 1-click **Connect your bank** button in the header plus the inline multi-select `CardPickerGrid.jsx` (atomic `writeBatch` commit for cards + built-in credits).
+   - Populated wallet: shows live merchant/amount picker (`useDeferredValue`), **Your best card by category** cheat sheet when blank, 1-click `Log swipe`, top-3 **Worth fixing** list, and **Ask coach** chat (shows model dropdown only when a BYOK key is unlocked).
 2. **Cards (`WalletView.jsx`, `React.lazy`)**: Multi-select `Quick Pick` modal, issuer filters, custom card tab, collapsed `Advanced terms & multipliers`, and redemption selectors shown strictly for transferable-currency cards.
-3. **Spending (`BehaviorAuditView.jsx`, `React.lazy`)**: Focused empty state with 1-click CSV trigger (`autoOpenCsv`), filename-based automatic card matching, RFC-4180 client parsing, KPI strip, category bars, **Top places to switch**, and responsive ledger.
-4. **Perks (`OffersCreditsView.jsx`, `React.lazy`)**: Recurring credits & merchant offers with expiry countdowns and 1-click completion/reset.
+3. **Spending (`BehaviorAuditView.jsx`, `React.lazy`)**: Single-path empty state (**Connect your bank** or **Sync transactions now** plus a subtle manual **Log purchase** modal), KPI strip, category bars, **Top places to switch**, and responsive ledger.
+4. **Perks (`OffersCreditsView.jsx`, `React.lazy`)**: Recurring credits & merchant offers with expiry countdowns, issuer offers portal shortcuts, missing built-in credit sync, smart paste offers modal, and 1-click completion/reset.
 5. **Connect (`ConnectView.jsx`, `React.lazy`)**:
+   - **Bank (`BankConnectView.jsx`)**: Single **Connect your bank** button backed by lazy-loaded `client/src/lib/plaidLink.js`, connected bank list with status badges (`Connected`, `Preparing`, `Reconnect needed`), 1-click **Sync** / **Reconnect**, **Disconnect**, and a calm owner-setup disclosure when server Plaid credentials are unset.
    - **AI Assistants (`McpAgentView.jsx`)**: 2-click **Connect Antigravity** wizard, custom label/scope disclosure, tabbed client setup instructions (`Antigravity`, `Claude / ChatGPT`, `URL & Token`), and active token revocation table.
-   - **Bank Sync (`VaultSyncView.jsx`)**: CSV-first instant import card, optional SimpleFIN Bridge sync, passphrase/session-only vault bar, and collapsed Plaid developer keys.
-   - **AI Models (`VaultSyncView.jsx`)**: Tabbed provider selector (`Gemini`, `OpenAI`, `Anthropic`, `Custom API`) revealing only the selected provider's fields.
+   - **AI Models (`VaultSyncView.jsx`)**: Client-side encrypted vault plus tabbed provider selector (`Gemini`, `OpenAI`, `Anthropic`, `Custom API`).
 
-## Zero-Knowledge Vault & Bank Sync Flow
+## 1-Click Plaid Link Bank Connection & Sync Flow
 
-Bank tokens (`SimpleFIN` access URLs, `Plaid` credentials/tokens) and BYOK LLM API keys are encrypted client-side before saving to `vaults/{userId}`. Server sync routes execute a single Firestore read batch (`cards`, `transactions`, `offers` — skipping `coachingActions`) and a single `auditTransactions` pass:
+Bank login uses the official Plaid Link OAuth flow (`client/src/lib/plaidLink.js`), keeping Plaid API credentials strictly server-side (`PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV`). Exchanged `access_token` values are encrypted with AES-256-GCM (`src/server/bankTokenCrypto.js`) inside the Admin-SDK-only `bankConnections/{connectionId}` collection and are never returned to clients:
 
 ```mermaid
 sequenceDiagram
-    participant U as User Browser
-    participant V as vaultCrypto.js (Web Crypto)
-    participant F as Firestore (vaults/{userId})
+    participant U as User Browser (plaidLink.js)
     participant S as Express API (/api/bank/*)
-    participant B as Bank Provider (SimpleFIN / Plaid)
-    participant T as Firestore (transactions)
+    participant P as Plaid API (production / sandbox)
+    participant M as bankCardMatcher.js
+    participant DB as Firestore (Admin SDK)
 
-    U->>V: Enter passphrase + bank credentials (or choose Session-only mode)
-    V->>V: PBKDF2-SHA256 (310k iter, 16B salt) -> AES-256-GCM (12B IV)
-    V->>F: Save { ownerId, version: 1, salt, iv, ciphertext, configuredProviders, updatedAt }
-    Note over U,F: Passphrase stays in React memory only
+    U->>S: POST /api/bank/link-token (Bearer ID Token)
+    S->>P: /link/token/create (credit account_filters)
+    P-->>S: { link_token }
+    S-->>U: { linkToken, env }
 
-    U->>S: POST /api/bank/*/sync (Bearer ID Token + decrypted creds for this request)
-    S->>S: Verify Firebase ID Token (adminAuth.verifyIdToken)
-    S->>S: SSRF guard (HTTPS + allowlist)
-    S->>B: Fetch credit card transactions
-    B-->>S: Normalized purchases (bill payments stripped)
-    S->>T: Read cards, transactions, offers in parallel (3 queries; skips coachingActions)
-    S->>S: Deduplicate by externalId + single-pass auditTransactions()
-    S->>T: Batch-write only new scored transactions (chunkSize 400)
-    S-->>U: { syncedCount, skippedCount, accounts, summary } (no secrets stored/logged)
+    U->>P: User signs in via Plaid Link OAuth modal
+    P-->>U: onSuccess(public_token, metadata)
+
+    U->>S: POST /api/bank/connect ({ publicToken, institution, accounts })
+    S->>P: /item/public_token/exchange
+    P-->>S: { access_token, item_id }
+    S->>P: /transactions/sync (handles PRODUCT_NOT_READY gracefully)
+    S->>M: reconcileBankAccountsWithWallet (auto-match last4/catalog, skip checking)
+    M->>DB: Create missing cards + built-in recurring credits
+    S->>DB: Save bankConnections doc (AES-256-GCM encryptedToken + cursor)
+    S->>DB: Single-pass auditTransactions() + batch-write scored transactions
+    S-->>U: { connection (sanitized), addedCardsCount, syncedCount, syncPending }
 ```
 
 ## Stateless MCP Server & Token TTL Cache Flow
@@ -138,7 +140,7 @@ Note: When a user calls `DELETE /api/mcp-tokens/:id`, `server.js` immediately up
 
 ## Data Model (Cloud Firestore: `reward-coach-db`)
 
-Six top-level collections isolate all user data by `ownerId` (or `{userId}` document ID for vaults):
+Seven top-level collections isolate all user data by `ownerId` (or `{userId}` document ID for vaults):
 
 | Collection | Access | Key Fields | Notes |
 | --- | --- | --- | --- |
@@ -146,8 +148,9 @@ Six top-level collections isolate all user data by `ownerId` (or `{userId}` docu
 | `transactions/{txId}` | Owner only (`get, list, create, update, delete`) | `ownerId`*, `cardId`, `cardName`, `merchant`, `category`, `amount`, `date`, `source`, `externalId`, `earnedValueUsd`, `optimalCardId`, `optimalCardName`, `optimalValueUsd`, `missedValueUsd`, `createdAt`* | `source` in `manual`, `csv`, `simplefin`, `plaid`. |
 | `offers/{offerId}` | Owner only (`get, list, create, update, delete`) | `ownerId`*, `cardId`, `cardName`, `kind`, `title`, `merchant`, `category`, `rewardType`, `rewardAmount`, `minSpend`, `maxReward`, `usedAmount`, `cadence`, `expiresAt`, `status`, `createdAt`*, `updatedAt` | Covers both `merchant_offer` and `recurring_credit`. |
 | `coachingActions/{actionId}` | Owner only (`get, list, create, update, delete`) | `ownerId`*, `ruleKey`, `status`, `note`, `createdAt`*, `updatedAt` | Persists `completed`, `dismissed`, or `snoozed` states. |
-| `vaults/{userId}` | Owner only (`get, create, update, delete`; `list` denied) | `ownerId`*, `version` (`1`), `salt`, `iv`, `ciphertext` (<=32,768 chars), `configuredProviders`, `updatedAt` | Client-side AES-256-GCM encrypted secret envelope. |
+| `vaults/{userId}` | Owner only (`get, create, update, delete`; `list` denied) | `ownerId`*, `version` (`1`), `salt`, `iv`, `ciphertext` (<=32,768 chars), `configuredProviders`, `updatedAt` | Client-side AES-256-GCM encrypted BYOK AI key envelope. |
 | `mcpTokens/{tokenId}` | Admin SDK only (all client reads/writes denied) | `ownerId`, `label`, `prefix`, `tokenHash`, `scopes`, `createdAt`, `lastUsedAt`, `revoked` | Plaintext returned once; only SHA-256 hash stored. |
+| `bankConnections/{connectionId}` | Admin SDK only (all client reads/writes denied) | `ownerId`, `itemId`, `institutionId`, `institutionName`, `accounts`, `accountCardMap`, `encryptedToken`, `cursor`, `status`, `lastSyncedAt`, `createdAt`, `updatedAt` | AES-256-GCM encrypted Plaid access token & sync cursor; never exposed to clients. |
 
 \* Marked immutable on client `update` operations via `areImmutableFieldsUnchanged`.
 
@@ -158,7 +161,7 @@ Six top-level collections isolate all user data by `ownerId` (or `{userId}` docu
 3. **Incremental Audit (`auditTransactions`)**: Sorts chronologically (`O(N log N)`) and maintains a `spendByMonth` map (`YYYY-MM` → `Map<cardId::cat, number>`) plus an `offerBudgetMap` so monthly caps reset accurately across month boundaries and one-time offers are never double-counted — replacing the original `O(N²)` prior-transaction scan.
 4. **Coaching Pipeline (`buildCoachingPlan`)**: Accepts optional `precomputedAudit` so callers (`App.jsx`, `llmRouter.js`) avoid redundant audits. Surfaces redemption-mode leaks, habit leaks, expiring credits/offers, welcome-bonus pacing, `>=80%` monthly cap utilization, and annual-fee ROI gaps.
 5. **Q&A Router (`answerQuickQuestion`)**: Accepts optional `precomputedAudit` and `precomputedPlan` to answer card picks, redemption audits, expiring perks, and spend summaries with zero LLM tokens.
-6. **Bank CSV Parser (`parseBankCsv`)**: RFC-4180 quote-aware parser handling Chase, Amex, Capital One, Citi, Discover, Apple Card, and generic CSVs while stripping bill payments and generating deterministic `externalId` hashes.
+6. **Smart Offer Parser (`parseBankOffersText`)**: Parses pasted Chase Offers, Amex Offers, and quick coupon lines into structured `offers` records.
 
 ## LLM Routing Design (`src/server/llmRouter.js`)
 
@@ -185,13 +188,13 @@ Every coaching chat call builds grounding in a single audit pass (`audit` → `b
 | Route | Auth | Purpose |
 | --- | --- | --- |
 | `GET /api/health` | Public | Liveness check (`{ ok, status, service, mcpEndpoint, timestamp }`). |
+| `GET /api/bank/connections` | Firebase ID Token | Return `{ configured, env, connections }` (sanitized metadata only). |
+| `POST /api/bank/link-token` | Firebase ID Token | Mint Plaid Link token (new credit link or update/reconnect mode). Returns `503 PLAID_NOT_CONFIGURED` if unset. |
+| `POST /api/bank/connect` | Firebase ID Token | Exchange `publicToken`, encrypt `accessToken` into `bankConnections`, auto-reconcile cards/credits, run initial sync. |
+| `POST /api/bank/sync` | Firebase ID Token | Incremental cursor sync for one or all connected banks (skips non-credit accounts, removes deleted IDs). |
+| `DELETE /api/bank/connections/:id` | Firebase ID Token | Best-effort Plaid `/item/remove` and delete local `bankConnections` document. |
 | `GET /api/mcp-tokens` | Firebase ID Token | List caller's token metadata (never hashes or plaintext). |
 | `POST /api/mcp-tokens` | Firebase ID Token | Mint scoped bearer token (plaintext returned once; SHA-256 stored). |
 | `DELETE /api/mcp-tokens/:id` | Firebase ID Token | Mark token revoked and synchronously invalidate the TTL auth cache. |
-| `POST /api/bank/simplefin/claim` | Firebase ID Token | Claim SimpleFIN setup token over SSRF-validated `https://*.simplefin.org`. |
-| `POST /api/bank/simplefin/sync` | Firebase ID Token | Sync, deduplicate, and single-pass audit SimpleFIN transactions. |
-| `POST /api/bank/plaid/link-token` | Firebase ID Token | Mint Plaid Link token (`sandbox` or `production`). |
-| `POST /api/bank/plaid/exchange` | Firebase ID Token | Exchange Plaid public token (access token returned to browser vault only). |
-| `POST /api/bank/plaid/sync` | Firebase ID Token | Sync, deduplicate, and single-pass audit Plaid transactions. |
 | `POST /api/coach/chat` | Firebase ID Token | Run single-pass grounded coaching chat via `builtin` or BYOK LLM providers. |
 | `POST /mcp` | MCP Bearer Token | Stateless Streamable HTTP MCP endpoint (`OPTIONS` CORS; `GET`/`DELETE` return `405`). |
