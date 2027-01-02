@@ -2323,3 +2323,97 @@ a {
   text-overflow: ellipsis;
 }
 
+/* Home 3-Step Quick Setup Checklist */
+.setup-checklist-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  padding: 14px 18px;
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.setup-checklist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.setup-checklist-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.setup-checklist-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.setup-checklist-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.setup-checklist-row.done {
+  opacity: 0.68;
+}
+
+.setup-checklist-row-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.setup-check-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  background-color: var(--bg-card);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: transparent;
+}
+
+.setup-check-dot.done {
+  border-color: var(--status-positive);
+  background-color: var(--status-positive-soft);
+  color: var(--status-positive);
+}
+
+.setup-checklist-step-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.setup-checklist-step-desc {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
+@media (max-width: 640px) {
+  .setup-checklist-card {
+    padding: 12px 14px;
+  }
+
+  .setup-checklist-row {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}

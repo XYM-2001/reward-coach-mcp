@@ -11,8 +11,8 @@ Sync credit card offers from **Chase**, **American Express**, **Citi**, **Capita
    - Click **Load unpacked** and select the extracted `rewardcoach-offers-extension` folder (or `chrome-extension/` directly from this repository)
 3. **Connect & Sync**:
    - Pin **RewardCoach Offers Sync** to your Chrome toolbar
-   - Open your bank's Offers / Deals page in Chrome
-   - Click the extension icon, paste your RewardCoach Access Token (`rcmcp_...` from the RewardCoach web app's **AI / Sync** settings), and click **Save & Connect**
+   - Stay signed in to RewardCoach in any Chrome tab, then open your bank's Offers / Deals page
+   - Click the extension icon — it connects to your signed-in RewardCoach tab automatically (no token copy-paste needed; a manual token option is also available under **Or enter token manually**)
    - Pick the matching card (auto-detected from the last 4 digits when visible) and click **Sync Offers to RewardCoach** (or **Activate All & Sync** to safely click eligible `Add to Card` / `Activate Offer` buttons first)
 
 ## Supported Portals

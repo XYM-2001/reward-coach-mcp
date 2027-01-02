@@ -1,7 +1,8 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  ChevronRight,
   ClipboardPaste,
   Copy,
   Download,
@@ -198,6 +199,9 @@ export default function OffersCreditsView({
   onToggleOfferStatus,
   onDeleteOffer,
   onReconcileOffers,
+  autoOpenImport = false,
+  onClearAutoOpenImport,
+  hasAssistantConnected = false,
 }) {
   const pasteOffersId = useId();
   const pasteCardId = useId();
@@ -223,6 +227,7 @@ export default function OffersCreditsView({
   const [extToken, setExtToken] = useState('');
   const [generatingExtToken, setGeneratingExtToken] = useState(false);
   const [extCopied, setExtCopied] = useState(false);
+  const [mobilePromptCopied, setMobilePromptCopied] = useState(false);
 
   // Screenshot extraction state
   const [screenshotFiles, setScreenshotFiles] = useState([]);
@@ -231,6 +236,21 @@ export default function OffersCreditsView({
   const [extracting, setExtracting] = useState(false);
   const [extractedOffers, setExtractedOffers] = useState([]);
   const [screenshotStatus, setScreenshotStatus] = useState(null);
+
+  useEffect(() => {
+    if (!autoOpenImport) return;
+    setPasteText('');
+    setExtractedOffers([]);
+    setScreenshotFiles([]);
+    setScreenshotStatus(null);
+    setExcludedKeys(new Set());
+    setExtToken('');
+    setExtCopied(false);
+    setIsDragging(false);
+    setImportTab('extension');
+    setPasteModalOpen(true);
+    onClearAutoOpenImport?.();
+  }, [autoOpenImport, onClearAutoOpenImport]);
 
   const activePasteCardId = cards.some((c) => c.id === pasteCardChoice)
     ? pasteCardChoice
@@ -908,58 +928,69 @@ export default function OffersCreditsView({
                   className="btn btn-primary btn-sm"
                 >
                   <Download size={14} aria-hidden="true" />
-                  <span>Download extension (.zip)</span>
+                  <span>Download Chrome Extension (.zip)</span>
                 </a>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={generatingExtToken || !apiFetch}
-                  onClick={handleGenerateExtToken}
-                >
-                  <span>{generatingExtToken ? 'Generating...' : 'Generate extension token'}</span>
-                </button>
               </div>
 
-              {extToken && (
-                <div className="secret-reveal-box" role="alert">
-                  <div className="row-between">
-                    <span className="field-label">One-time extension token</span>
+              <ol className="setup-steps-list">
+                <li>
+                  Unzip and load once at <span className="mono small">chrome://extensions</span>{' '}
+                  (toggle <strong>Developer mode</strong> → <strong>Load unpacked</strong>).
+                </li>
+                <li>
+                  Open Chase, Amex, Citi, Capital One, BoA, or Wells Fargo and click the{' '}
+                  <strong>RewardCoach</strong> icon — it connects to your signed-in account
+                  automatically (no token copy-paste needed).
+                </li>
+              </ol>
+
+              <details className="advanced-details">
+                <summary>
+                  <ChevronRight size={14} aria-hidden="true" />
+                  <span>Need to connect manually with a token?</span>
+                </summary>
+                <div className="advanced-details-body stack">
+                  <div>
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      onClick={handleCopyExtToken}
+                      disabled={generatingExtToken || !apiFetch}
+                      onClick={handleGenerateExtToken}
                     >
-                      {extCopied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-                      <span>{extCopied ? 'Copied' : 'Copy'}</span>
+                      <span>{generatingExtToken ? 'Generating...' : 'Generate extension token'}</span>
                     </button>
                   </div>
-                  <pre
-                    className="code-block"
-                    style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
-                  >
-                    {extToken}
-                  </pre>
-                  <div className="inline-notice-row small warn">
-                    <ShieldAlert size={14} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-                    <span>
-                      Copy this now — only a hash is stored on the server. Bank logins stay local in
-                      Chrome.
-                    </span>
-                  </div>
-                </div>
-              )}
 
-              <ol className="setup-steps-list">
-                <li>Unzip the downloaded file.</li>
-                <li>
-                  Open <span className="mono small">chrome://extensions</span>, toggle{' '}
-                  <strong>Developer mode</strong> on, and click <strong>Load unpacked</strong>.
-                </li>
-                <li>
-                  Paste your token once, then click <strong>Sync</strong> on Chase, Amex, Citi,
-                  Capital One, BoA, or Wells Fargo.
-                </li>
-              </ol>
+                  {extToken && (
+                    <div className="secret-reveal-box" role="alert">
+                      <div className="row-between">
+                        <span className="field-label">One-time extension token</span>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={handleCopyExtToken}
+                        >
+                          {extCopied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                          <span>{extCopied ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                      <pre
+                        className="code-block"
+                        style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+                      >
+                        {extToken}
+                      </pre>
+                      <div className="inline-notice-row small warn">
+                        <ShieldAlert size={14} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                        <span>
+                          Copy this now — only a hash is stored on the server. Bank logins stay local in
+                          Chrome.
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </details>
             </div>
           )}
 
@@ -983,140 +1014,209 @@ export default function OffersCreditsView({
             </div>
           )}
 
-          {importTab === 'screenshot' && (
-            <div className="stack">
-              {unlockedVisionProviders.length === 0 && (
-                <div className="inline-notice inline-notice-warn">
-                  <span>
-                    No API key needed on mobile: drop screenshots directly into Antigravity Mobile
-                    chat and say &ldquo;Add these offers to my Chase Freedom Unlimited&rdquo;.
-                  </span>
-                  <div className="row">
+          {importTab === 'screenshot' && (() => {
+            const selectedCardName =
+              cards.find((c) => c.id === activePasteCardId)?.name || 'card';
+            const mobilePrompt = `Add these offers to my ${selectedCardName}.`;
+
+            const dropzoneBlock = (
+              <>
+                <div
+                  className={`dropzone ${isDragging ? 'dragging' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Upload offer screenshots"
+                  onClick={() => fileInputRef.current?.click()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragging(false);
+                    handleAddScreenshots(e.dataTransfer?.files);
+                  }}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      handleAddScreenshots(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="stack-sm" style={{ alignItems: 'center', gap: 4 }}>
+                    <Upload size={18} aria-hidden="true" />
+                    <span style={{ fontSize: 13.5, fontWeight: 500, color: 'var(--text-primary)' }}>
+                      Choose or drop up to {MAX_SCREENSHOTS} offer screenshots
+                    </span>
+                    <span className="small muted">PNG, JPEG, or WebP · resized locally before send</span>
+                  </div>
+                </div>
+
+                {screenshotFiles.length > 0 && (
+                  <div className="screenshot-chip-list">
+                    {screenshotFiles.map((file) => (
+                      <div key={file.id} className="screenshot-chip">
+                        <img src={file.previewUrl} alt="" className="screenshot-thumb" />
+                        <span className="screenshot-chip-name">{file.name}</span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon"
+                          style={{ width: 22, height: 22, padding: 0 }}
+                          aria-label={`Remove ${file.name}`}
+                          onClick={() => {
+                            setScreenshotFiles((prev) => prev.filter((item) => item.id !== file.id));
+                            setExtractedOffers([]);
+                            setExcludedKeys(new Set());
+                            setScreenshotStatus(null);
+                          }}
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {unlockedVisionProviders.length > 0 && (
+                  <div className="row-between" style={{ gap: 10 }}>
+                    <div className="row" style={{ gap: 8 }}>
+                      <label htmlFor={visionProviderId} className="small muted">
+                        Model
+                      </label>
+                      <select
+                        id={visionProviderId}
+                        className="select select-compact"
+                        value={activeVisionProvider?.id || ''}
+                        onChange={(e) => setSelectedVisionProvider(e.target.value)}
+                      >
+                        {unlockedVisionProviders.map((provider) => (
+                          <option key={provider.id} value={provider.id}>
+                            {provider.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <button
                       type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        closeImportModal();
-                        onNavigate?.('models');
-                      }}
+                      className="btn btn-primary btn-sm"
+                      disabled={!screenshotFiles.length || extracting || !apiFetch}
+                      onClick={handleExtractScreenshots}
                     >
-                      Open AI Models
+                      {extracting ? 'Extracting...' : 'Extract offers'}
                     </button>
                   </div>
-                </div>
-              )}
+                )}
 
-              <div
-                className={`dropzone ${isDragging ? 'dragging' : ''}`}
-                role="button"
-                tabIndex={0}
-                aria-label="Upload offer screenshots"
-                onClick={() => fileInputRef.current?.click()}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    fileInputRef.current?.click();
-                  }
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDragging(true);
-                }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setIsDragging(false);
-                  handleAddScreenshots(e.dataTransfer?.files);
-                }}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  multiple
-                  hidden
-                  onChange={(e) => {
-                    handleAddScreenshots(e.target.files);
-                    e.target.value = '';
-                  }}
-                />
-                <div className="stack-sm" style={{ alignItems: 'center', gap: 4 }}>
-                  <Upload size={18} aria-hidden="true" />
-                  <span style={{ fontSize: 13.5, fontWeight: 500, color: 'var(--text-primary)' }}>
-                    Choose or drop up to {MAX_SCREENSHOTS} offer screenshots
-                  </span>
-                  <span className="small muted">PNG, JPEG, or WebP · resized locally before send</span>
-                </div>
-              </div>
-
-              {screenshotFiles.length > 0 && (
-                <div className="screenshot-chip-list">
-                  {screenshotFiles.map((file) => (
-                    <div key={file.id} className="screenshot-chip">
-                      <img src={file.previewUrl} alt="" className="screenshot-thumb" />
-                      <span className="screenshot-chip-name">{file.name}</span>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-icon"
-                        style={{ width: 22, height: 22, padding: 0 }}
-                        aria-label={`Remove ${file.name}`}
-                        onClick={() => {
-                          setScreenshotFiles((prev) => prev.filter((item) => item.id !== file.id));
-                          setExtractedOffers([]);
-                          setExcludedKeys(new Set());
-                          setScreenshotStatus(null);
-                        }}
-                      >
-                        <X size={13} aria-hidden="true" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {unlockedVisionProviders.length > 0 && (
-                <div className="row-between" style={{ gap: 10 }}>
-                  <div className="row" style={{ gap: 8 }}>
-                    <label htmlFor={visionProviderId} className="small muted">
-                      Model
-                    </label>
-                    <select
-                      id={visionProviderId}
-                      className="select select-compact"
-                      value={activeVisionProvider?.id || ''}
-                      onChange={(e) => setSelectedVisionProvider(e.target.value)}
-                    >
-                      {unlockedVisionProviders.map((provider) => (
-                        <option key={provider.id} value={provider.id}>
-                          {provider.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={!screenshotFiles.length || extracting || !apiFetch}
-                    onClick={handleExtractScreenshots}
+                {screenshotStatus && (
+                  <div
+                    role="status"
+                    className={`small ${
+                      screenshotStatus.tone === 'danger' ? 'danger' : 'warn'
+                    }`}
+                    style={{ fontWeight: 500 }}
                   >
-                    {extracting ? 'Extracting...' : 'Extract offers'}
-                  </button>
-                </div>
-              )}
+                    {screenshotStatus.text}
+                  </div>
+                )}
+              </>
+            );
 
-              {screenshotStatus && (
-                <div
-                  role="status"
-                  className={`small ${
-                    screenshotStatus.tone === 'danger' ? 'danger' : 'warn'
-                  }`}
-                  style={{ fontWeight: 500 }}
-                >
-                  {screenshotStatus.text}
+            if (unlockedVisionProviders.length === 0) {
+              return (
+                <div className="stack">
+                  <div
+                    className="stack-sm"
+                    style={{
+                      padding: '14px 16px',
+                      borderRadius: 'var(--radius-md)',
+                      border: '1px solid var(--border-hairline)',
+                      background: 'var(--bg-subtle)',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ fontWeight: 600, fontSize: 13.5, color: 'var(--text-primary)' }}>
+                      Easiest way (no API key needed): Send screenshots to Antigravity Mobile
+                    </div>
+                    <p className="small secondary">
+                      Screenshot Chase or Amex offers on your phone and drop them into Antigravity
+                      chat:
+                    </p>
+                    <pre className="code-block" style={{ whiteSpace: 'pre-wrap' }}>
+                      {mobilePrompt}
+                    </pre>
+                    <div className="row" style={{ gap: 8 }}>
+                      {hasAssistantConnected ? (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(mobilePrompt);
+                              setMobilePromptCopied(true);
+                              setTimeout(() => setMobilePromptCopied(false), 1800);
+                              onToast?.('Prompt copied.');
+                            } catch {
+                              onToast?.('Could not copy automatically.', 'error');
+                            }
+                          }}
+                        >
+                          {mobilePromptCopied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                          <span>{mobilePromptCopied ? 'Copied prompt' : 'Copy prompt'}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => {
+                            closeImportModal();
+                            onNavigate?.('assistants');
+                          }}
+                        >
+                          Connect Antigravity
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <details className="advanced-details">
+                    <summary>
+                      <ChevronRight size={14} aria-hidden="true" />
+                      <span>Or upload screenshots here (requires optional API key)</span>
+                    </summary>
+                    <div className="advanced-details-body stack">
+                      {dropzoneBlock}
+                      <div>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            closeImportModal();
+                            onNavigate?.('models');
+                          }}
+                        >
+                          Open API Keys (Optional)
+                        </button>
+                      </div>
+                    </div>
+                  </details>
                 </div>
-              )}
-            </div>
-          )}
+              );
+            }
+
+            return <div className="stack">{dropzoneBlock}</div>;
+          })()}
 
           {importTab === 'paste' && (
             <div className="field">

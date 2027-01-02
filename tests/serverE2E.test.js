@@ -668,6 +668,77 @@ describe('HTTP server and Streamable HTTP MCP E2E', () => {
       await new Promise((resolve) => srv.close(resolve));
     }
   });
+
+  it('POST /api/mcp-tokens with replaceExisting revokes only prior active tokens sharing the same label', async () => {
+    const { clearMcpTokenCache } = await import('../src/server/authMiddleware.js');
+    clearMcpTokenCache();
+    const db = createMockDb({});
+    const OWNER_UID = 'user-replace-1';
+    const replaceApp = createApp({
+      db,
+      requireFirebaseUser: (req, res, next) => {
+        if (req.headers.authorization === 'Bearer test-firebase-user') {
+          req.user = { uid: OWNER_UID, email: 'test@example.com' };
+          return next();
+        }
+        return res.status(401).json({ error: 'Unauthorized' });
+      },
+    });
+
+    const srv = await new Promise((resolve) => {
+      const s = replaceApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      const authHeaders = {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer test-firebase-user',
+      };
+
+      const ext1Res = await fetch(`${url}/api/mcp-tokens`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ label: 'Chrome Extension', scopes: ['read', 'write'] }),
+      });
+      assert.equal(ext1Res.status, 201);
+      const ext1 = await ext1Res.json();
+
+      const otherRes = await fetch(`${url}/api/mcp-tokens`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ label: 'Antigravity', scopes: ['read', 'write'] }),
+      });
+      assert.equal(otherRes.status, 201);
+      const other = await otherRes.json();
+
+      const ext2Res = await fetch(`${url}/api/mcp-tokens`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          label: 'Chrome Extension',
+          scopes: ['read', 'write'],
+          replaceExisting: true,
+        }),
+      });
+      assert.equal(ext2Res.status, 201);
+      const ext2 = await ext2Res.json();
+      assert.notEqual(ext2.id, ext1.id);
+
+      const listRes = await fetch(`${url}/api/mcp-tokens`, {
+        headers: { Authorization: 'Bearer test-firebase-user' },
+      });
+      assert.equal(listRes.status, 200);
+      const { tokens } = await listRes.json();
+      const byId = new Map(tokens.map((t) => [t.id, t]));
+
+      assert.equal(byId.get(ext1.id)?.revoked, true, 'Prior Chrome Extension token should be revoked');
+      assert.equal(byId.get(ext2.id)?.revoked, false, 'New Chrome Extension token should stay active');
+      assert.equal(byId.get(other.id)?.revoked, false, 'Tokens with different labels must remain active');
+    } finally {
+      clearMcpTokenCache();
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
 });
 
 describe('Bank token crypto, card matcher, and 1-click Plaid Link endpoints', () => {

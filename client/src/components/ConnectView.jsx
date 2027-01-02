@@ -27,6 +27,7 @@ export default function ConnectView({
   apiFetch,
   onToast,
   onSignIn,
+  onTokensChanged,
 }) {
   return (
     <div className="stack" style={{ gap: 22 }}>
@@ -34,7 +35,7 @@ export default function ConnectView({
         <div>
           <h1 className="page-title">Connect</h1>
           <p className="page-subtitle">
-            Connect your bank, link your AI assistant, or add optional model keys.
+            Link your bank or AI assistant. API keys are optional.
           </p>
         </div>
       </div>
@@ -57,7 +58,7 @@ export default function ConnectView({
             className={`tab-btn ${activeTab === 'assistants' ? 'active' : ''}`}
             onClick={() => onChangeTab('assistants')}
           >
-            AI Assistants
+            AI Assistant
           </button>
           <button
             type="button"
@@ -66,7 +67,7 @@ export default function ConnectView({
             className={`tab-btn ${activeTab === 'models' ? 'active' : ''}`}
             onClick={() => onChangeTab('models')}
           >
-            AI Models
+            API Keys (Optional)
           </button>
         </div>
       </div>
@@ -91,6 +92,7 @@ export default function ConnectView({
           apiFetch={apiFetch}
           onSignIn={onSignIn}
           onToast={onToast}
+          onTokensChanged={onTokensChanged}
         />
       )}
 

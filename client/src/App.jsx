@@ -73,6 +73,9 @@ export default function App() {
   const [connectTab, setConnectTab] = useState('banks');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [autoOpenCustomCard, setAutoOpenCustomCard] = useState(false);
+  const [hasMcpToken, setHasMcpToken] = useState(false);
+  const [autoOpenOfferImport, setAutoOpenOfferImport] = useState(false);
+  const extensionPairPromiseRef = useRef(null);
 
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
@@ -137,6 +140,8 @@ export default function App() {
     setBankLoading(false);
     setBankBusy(false);
     oauthResumedRef.current = false;
+    setHasMcpToken(false);
+    setAutoOpenOfferImport(false);
     setVaultMeta(null);
     setVaultPassphrase('');
     setVaultSecrets(null);
@@ -147,6 +152,11 @@ export default function App() {
     if (viewId === 'wallet-custom') {
       setActiveView('wallet');
       setAutoOpenCustomCard(true);
+      return;
+    }
+    if (viewId === 'offers-import') {
+      setActiveView('offers');
+      setAutoOpenOfferImport(true);
       return;
     }
     if (viewId === 'vault' || viewId === 'models') {
@@ -300,6 +310,95 @@ export default function App() {
     }
     return data;
   }, []);
+
+  // Check if the user already has an active MCP / assistant token (non-blocking)
+  useEffect(() => {
+    if (!user) {
+      setHasMcpToken(false);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiFetch('/api/mcp-tokens', { method: 'GET' });
+        if (cancelled) return;
+        const list = Array.isArray(res?.tokens) ? res.tokens : Array.isArray(res) ? res : [];
+        setHasMcpToken(list.some((t) => !t.revoked));
+      } catch {
+        // Non-blocking status check
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, apiFetch]);
+
+  // Safe auto-pairing bridge invoked only by the RewardCoach Chrome extension on this origin
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    if (!user) {
+      delete window.__rewardCoachPairExtension;
+      return undefined;
+    }
+    const pairExtension = async () => {
+      if (extensionPairPromiseRef.current) {
+        return extensionPairPromiseRef.current;
+      }
+      const promise = (async () => {
+        try {
+          const res = await apiFetch('/api/mcp-tokens', {
+            method: 'POST',
+            body: JSON.stringify({
+              label: 'Chrome Extension',
+              scopes: ['read', 'write'],
+              replaceExisting: true,
+            }),
+          });
+          if (!res?.token) {
+            return { ok: false, error: 'Server did not return a pairing token.' };
+          }
+          setHasMcpToken(true);
+          showToast('Chrome Extension connected.');
+          return {
+            ok: true,
+            serverUrl: window.location.origin,
+            token: res.token,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err?.message || 'Could not pair extension.',
+          };
+        } finally {
+          extensionPairPromiseRef.current = null;
+        }
+      })();
+      extensionPairPromiseRef.current = promise;
+      return promise;
+    };
+
+    window.__rewardCoachPairExtension = pairExtension;
+    return () => {
+      if (window.__rewardCoachPairExtension === pairExtension) {
+        delete window.__rewardCoachPairExtension;
+      }
+    };
+  }, [user, apiFetch, showToast]);
+
+  // Clean up ?connectExtension=1 once signed in and guide user to click toolbar icon
+  useEffect(() => {
+    if (!user || typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('connectExtension') === '1') {
+        url.searchParams.delete('connectExtension');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+        showToast('Signed in! Click the RewardCoach icon in your Chrome toolbar to connect automatically.');
+      }
+    } catch {
+      // ignore malformed URL
+    }
+  }, [user, showToast]);
 
   // Derived analytics & coaching (single audit pass shared by coaching plan)
   const audit = useMemo(
@@ -1366,6 +1465,8 @@ export default function App() {
               bankBusy={bankBusy}
               onConnectBank={handleConnectBank}
               onSyncBanks={handleSyncBanks}
+              hasAssistantConnected={hasMcpToken}
+              onOpenOfferImport={() => navigateTo('offers-import')}
             />
           )}
 
@@ -1423,6 +1524,9 @@ export default function App() {
                 onToggleOfferStatus={handleToggleOfferStatus}
                 onDeleteOffer={handleDeleteOffer}
                 onReconcileOffers={handleReconcileOffers}
+                autoOpenImport={autoOpenOfferImport}
+                onClearAutoOpenImport={() => setAutoOpenOfferImport(false)}
+                hasAssistantConnected={hasMcpToken}
               />
             )}
 
@@ -1452,6 +1556,7 @@ export default function App() {
                 apiFetch={apiFetch}
                 onToast={showToast}
                 onSignIn={handleSignIn}
+                onTokensChanged={(activeCount) => setHasMcpToken(activeCount > 0)}
               />
             )}
           </Suspense>

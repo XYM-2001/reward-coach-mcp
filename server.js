@@ -505,6 +505,30 @@ export function createApp(deps = {}) {
       const requestedScopes = Array.isArray(req.body?.scopes) ? req.body.scopes : ['read'];
       const scopes = [...new Set(requestedScopes.filter((s) => s === 'read' || s === 'write'))];
       if (scopes.length === 0) scopes.push('read');
+      const replaceExisting = Boolean(req.body?.replaceExisting);
+
+      if (replaceExisting) {
+        const existingSnap = await db
+          .collection('mcpTokens')
+          .where('ownerId', '==', req.user.uid)
+          .get();
+        const revokeOps = [];
+        for (const docSnap of existingSnap.docs) {
+          const data = docSnap.data() || {};
+          if ((data.label || '') === label && !data.revoked) {
+            revokeOps.push(
+              db
+                .collection('mcpTokens')
+                .doc(docSnap.id)
+                .update({ revoked: true })
+                .then(() => invalidateMcpTokenCache(docSnap.id))
+            );
+          }
+        }
+        if (revokeOps.length > 0) {
+          await Promise.all(revokeOps);
+        }
+      }
 
       const { rawToken, prefix, tokenHash } = generateMcpToken();
       const createdAt = new Date().toISOString();

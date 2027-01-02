@@ -91,6 +91,8 @@ export default function QuickAskCoach({
   bankBusy = false,
   onConnectBank,
   onSyncBanks,
+  hasAssistantConnected = false,
+  onOpenOfferImport,
 }) {
   const merchantId = useId();
   const amountId = useId();
@@ -103,7 +105,24 @@ export default function QuickAskCoach({
   const [categoryOverride, setCategoryOverride] = useState('');
   const [prioritizeWelcomeBonus, setPrioritizeWelcomeBonus] = useState(false);
   const [loggingSwipe, setLoggingSwipe] = useState(false);
-  const [dismissedCsvHint, setDismissedCsvHint] = useState(false);
+  const [setupDismissed, setSetupDismissed] = useState(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('rc_setup_dismissed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleDismissSetup = () => {
+    setSetupDismissed(true);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('rc_setup_dismissed_v1', '1');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const deferredMerchant = useDeferredValue(merchant);
   const deferredAmountInput = useDeferredValue(amountInput);
@@ -379,6 +398,38 @@ export default function QuickAskCoach({
 
   const userHasChatted = messages.some((m) => m.role === 'user');
   const hasBankConnected = bankConnections.length > 0;
+  const setupSteps = [
+    {
+      id: 'bank',
+      title: 'Link your bank',
+      desc: hasBankConnected
+        ? 'Sync transactions to spot missed rewards.'
+        : 'Auto-import cards and 365 days of spending.',
+      done: hasBankConnected && transactions.length > 0,
+      actionLabel: hasBankConnected ? 'Sync now' : 'Connect bank',
+      disabled: bankBusy,
+      onAction: () => (hasBankConnected ? onSyncBanks?.(null) : onConnectBank?.(null)),
+    },
+    {
+      id: 'assistant',
+      title: 'Connect AI assistant',
+      desc: 'Ask which card to use or drop offer screenshots on mobile.',
+      done: Boolean(hasAssistantConnected),
+      actionLabel: 'Connect',
+      disabled: false,
+      onAction: () => onNavigate?.('assistants'),
+    },
+    {
+      id: 'offers',
+      title: 'Add bank offers',
+      desc: 'Sync Chase, Amex, Citi, or Capital One coupons.',
+      done: offers.some((o) => o.kind === 'merchant_offer'),
+      actionLabel: 'Import offers',
+      disabled: false,
+      onAction: () => onOpenOfferImport?.(),
+    },
+  ];
+  const completedSetupCount = setupSteps.filter((step) => step.done).length;
 
   return (
     <div className="stack" style={{ gap: 20 }}>
@@ -391,39 +442,54 @@ export default function QuickAskCoach({
         </div>
       </div>
 
-      {transactions.length === 0 && !dismissedCsvHint && (
-        <div className="subtle-next-step" role="region" aria-label="Next step">
-          <div className="row" style={{ gap: 8 }}>
-            {hasBankConnected ? (
-              <RefreshCw size={14} style={{ color: 'var(--brand-primary)', flexShrink: 0 }} aria-hidden="true" />
-            ) : (
-              <Landmark size={14} style={{ color: 'var(--brand-primary)', flexShrink: 0 }} aria-hidden="true" />
-            )}
-            <span className="small secondary">
-              {hasBankConnected
-                ? 'Your bank is linked. Sync transactions to spot missed rewards.'
-                : 'Connect your bank to automatically track spending and spot missed rewards.'}
-            </span>
-          </div>
-          <div className="row" style={{ gap: 6 }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={bankBusy}
-              onClick={() => (hasBankConnected ? onSyncBanks?.(null) : onConnectBank?.(null))}
-            >
-              {hasBankConnected ? 'Sync now' : 'Connect bank'}
-            </button>
+      {completedSetupCount < 3 && !setupDismissed && (
+        <section className="setup-checklist-card" aria-label="Quick setup checklist">
+          <div className="setup-checklist-head">
+            <div className="row" style={{ gap: 8 }}>
+              <span className="setup-checklist-title">Quick setup</span>
+              <span className="small muted num">{completedSetupCount} of 3 done</span>
+            </div>
             <button
               type="button"
               className="btn btn-ghost btn-icon"
-              aria-label="Dismiss tip"
-              onClick={() => setDismissedCsvHint(true)}
+              aria-label="Dismiss setup checklist"
+              onClick={handleDismissSetup}
             >
               <X size={14} aria-hidden="true" />
             </button>
           </div>
-        </div>
+          <div className="setup-checklist-rows">
+            {setupSteps.map((step) => (
+              <div
+                key={step.id}
+                className={`setup-checklist-row ${step.done ? 'done' : ''}`}
+              >
+                <div className="setup-checklist-row-main">
+                  <span
+                    className={`setup-check-dot ${step.done ? 'done' : ''}`}
+                    aria-hidden="true"
+                  >
+                    <Check size={12} strokeWidth={2.4} />
+                  </span>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="setup-checklist-step-title">{step.title}</div>
+                    <div className="setup-checklist-step-desc">{step.desc}</div>
+                  </div>
+                </div>
+                {!step.done && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={step.disabled}
+                    onClick={step.onAction}
+                  >
+                    {step.actionLabel}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       <section className="hero-ask" aria-label="Instant card picker">

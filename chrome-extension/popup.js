@@ -2,6 +2,11 @@
   'use strict';
 
   const DEFAULT_SERVER_URL = 'https://reward-coach-m2dwuahlma-uw.a.run.app';
+  const REWARDCOACH_URL_PATTERNS = [
+    'https://reward-coach-m2dwuahlma-uw.a.run.app/*',
+    'http://localhost/*',
+    'http://127.0.0.1/*',
+  ];
   const STORAGE_KEYS = {
     serverUrl: 'rewardCoachServerUrl',
     token: 'rewardCoachAccessToken',
@@ -37,6 +42,7 @@
     offers: [],
     activatableCount: 0,
     busy: false,
+    pairing: false,
   };
 
   const el = {
@@ -44,6 +50,8 @@
     connBadgeText: document.getElementById('connBadgeText'),
     settingsToggle: document.getElementById('settingsToggle'),
     settingsPanel: document.getElementById('settingsPanel'),
+    autoConnectBtn: document.getElementById('autoConnectBtn'),
+    manualDetails: document.getElementById('manualDetails'),
     serverUrlInput: document.getElementById('serverUrlInput'),
     tokenInput: document.getElementById('tokenInput'),
     settingsError: document.getElementById('settingsError'),
@@ -90,6 +98,22 @@
       throw new Error('Server URL must use https:// (or http://localhost for local dev).');
     }
     return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  }
+
+  function isRewardCoachUrl(urlStr) {
+    try {
+      const parsed = new URL(String(urlStr || ''));
+      if (parsed.origin === DEFAULT_SERVER_URL) return true;
+      if (
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+      ) {
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
   }
 
   function detectPortalFromUrl(urlStr) {
@@ -592,9 +616,156 @@
     }
   }
 
+  async function findOpenRewardCoachTab() {
+    let matches = [];
+    try {
+      matches = await chrome.tabs.query({ url: REWARDCOACH_URL_PATTERNS });
+    } catch (_) {
+      return null;
+    }
+    const valid = (Array.isArray(matches) ? matches : []).filter(
+      (t) => t && t.id && isRewardCoachUrl(t.url)
+    );
+    if (valid.length === 0) return null;
+    const active = valid.find((t) => t.active && t.highlighted);
+    if (active) return active;
+    valid.sort((a, b) => Number(b.lastAccessed || 0) - Number(a.lastAccessed || 0));
+    return valid[0];
+  }
+
+  async function tryAutoPairWithTab(tab) {
+    if (!tab || !tab.id || !isRewardCoachUrl(tab.url)) {
+      return { ok: false, reason: 'invalid_origin' };
+    }
+    let results;
+    try {
+      results = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        world: 'MAIN',
+        func: () => (
+          typeof window.__rewardCoachPairExtension === 'function'
+            ? window.__rewardCoachPairExtension()
+            : { ok: false, reason: 'not_signed_in' }
+        ),
+      });
+    } catch (err) {
+      return { ok: false, reason: 'script_error', error: (err && err.message) || '' };
+    }
+
+    const res = results && results[0] && results[0].result;
+    if (!res || !res.ok || !res.token) {
+      return {
+        ok: false,
+        reason: (res && res.reason) || 'error',
+        error: (res && res.error) || '',
+      };
+    }
+
+    const serverUrl = sanitizeServerUrl(res.serverUrl || DEFAULT_SERVER_URL);
+    if (!isRewardCoachUrl(serverUrl)) {
+      return { ok: false, reason: 'invalid_origin', error: 'Unexpected server origin returned.' };
+    }
+    const token = String(res.token || '').trim();
+    const cards = await fetchWalletCards(serverUrl, token);
+
+    state.serverUrl = serverUrl;
+    state.token = token;
+    state.cards = cards;
+    state.connected = true;
+
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.serverUrl]: serverUrl,
+      [STORAGE_KEYS.token]: token,
+    });
+
+    el.serverUrlInput.value = serverUrl;
+    el.tokenInput.value = token;
+    updateConnectionUI();
+    renderCardSelect();
+    setSettingsExpanded(false);
+    return { ok: true, cardCount: cards.length };
+  }
+
+  async function handleAutoConnect({ silent = false } = {}) {
+    if (state.pairing) return false;
+    state.pairing = true;
+    if (!silent) {
+      showSettingsAlert('', '');
+      el.autoConnectBtn.disabled = true;
+      el.autoConnectBtn.textContent = 'Connecting…';
+    }
+    try {
+      const rcTab = await findOpenRewardCoachTab();
+      if (!rcTab) {
+        if (!silent) {
+          await chrome.tabs.create({ url: `${DEFAULT_SERVER_URL}/?connectExtension=1` });
+          showSettingsAlert(
+            'info',
+            'Sign in on the RewardCoach tab that just opened, then click this extension icon again.'
+          );
+        } else {
+          el.autoConnectBtn.textContent = 'Open RewardCoach to Connect';
+        }
+        return false;
+      }
+
+      const result = await tryAutoPairWithTab(rcTab);
+      if (result.ok) {
+        if (!silent) {
+          showSettingsAlert(
+            'success',
+            `Connected automatically (${result.cardCount} ${result.cardCount === 1 ? 'card' : 'cards'}).`
+          );
+        } else if (state.activePortal) {
+          showStatus(
+            `Connected automatically (${result.cardCount} ${result.cardCount === 1 ? 'card' : 'cards'}).`
+          );
+        }
+        return true;
+      }
+
+      if (!silent) {
+        if (result.reason === 'not_signed_in') {
+          try {
+            await chrome.tabs.update(rcTab.id, { active: true });
+          } catch (_) {
+            // ignore focus failure
+          }
+          showSettingsAlert(
+            'error',
+            'Sign in to your RewardCoach tab, then click Connect automatically.'
+          );
+        } else {
+          showSettingsAlert(
+            'error',
+            result.error || 'Could not pair automatically. Try signing in again or enter a token below.'
+          );
+        }
+      }
+      return false;
+    } catch (err) {
+      if (!silent) {
+        showSettingsAlert(
+          'error',
+          (err && err.message) || 'Could not connect automatically.'
+        );
+      }
+      return false;
+    } finally {
+      state.pairing = false;
+      if (!silent) {
+        el.autoConnectBtn.disabled = false;
+        el.autoConnectBtn.textContent = 'Connect automatically';
+      }
+    }
+  }
+
   function wireEvents() {
     el.settingsToggle.addEventListener('click', () => {
       setSettingsExpanded(el.settingsPanel.hidden);
+    });
+    el.autoConnectBtn.addEventListener('click', () => {
+      handleAutoConnect({ silent: false });
     });
     el.saveConnectBtn.addEventListener('click', handleSaveAndConnect);
     el.disconnectBtn.addEventListener('click', handleDisconnect);
@@ -631,11 +802,17 @@
         setSettingsExpanded(false);
       } catch (_) {
         state.connected = false;
-        setSettingsExpanded(true);
-        showSettingsAlert('error', 'Saved token could not connect. Verify URL or update token.');
+        const healed = await handleAutoConnect({ silent: true });
+        if (!healed) {
+          setSettingsExpanded(true);
+          showSettingsAlert('error', 'Saved token expired. Click Connect automatically or update token below.');
+        }
       }
     } else {
-      setSettingsExpanded(true);
+      const paired = await handleAutoConnect({ silent: true });
+      if (!paired) {
+        setSettingsExpanded(true);
+      }
     }
 
     updateConnectionUI();

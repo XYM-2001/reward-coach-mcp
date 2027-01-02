@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { formatShortDate } from './Modal.jsx';
 
-export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
+export default function McpAgentView({ user, apiFetch, onSignIn, onToast, onTokensChanged }) {
   const labelId = useId();
   const scopeId = useId();
 
@@ -17,9 +17,9 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
   const [label, setLabel] = useState('Antigravity');
-  const [scopeChoice, setScopeChoice] = useState('read');
+  const [scopeChoice, setScopeChoice] = useState('write');
   const [newToken, setNewToken] = useState(null);
-  const [setupTab, setSetupTab] = useState('antigravity');
+  const [setupTab, setSetupTab] = useState('mobile');
   const [showGuide, setShowGuide] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
 
@@ -29,18 +29,21 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
   const loadTokens = useCallback(async () => {
     if (!user) {
       setTokens([]);
+      onTokensChanged?.(0);
       return;
     }
     setLoading(true);
     try {
       const res = await apiFetch('/api/mcp-tokens', { method: 'GET' });
-      setTokens(Array.isArray(res?.tokens) ? res.tokens : Array.isArray(res) ? res : []);
+      const nextTokens = Array.isArray(res?.tokens) ? res.tokens : Array.isArray(res) ? res : [];
+      setTokens(nextTokens);
+      onTokensChanged?.(nextTokens.filter((t) => !t.revoked).length);
     } catch (err) {
       onToast(err?.message || 'Unable to load access tokens.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [user, apiFetch, onToast]);
+  }, [user, apiFetch, onToast, onTokensChanged]);
 
   useEffect(() => {
     loadTokens();
@@ -65,7 +68,7 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
     const cleanLabel = String(targetLabel || '').trim().slice(0, 80) || 'Antigravity';
     setCreating(true);
     try {
-      const scopes = targetScope === 'write' ? ['read', 'write'] : ['read'];
+      const scopes = targetScope === 'read' ? ['read'] : ['read', 'write'];
       const res = await apiFetch('/api/mcp-tokens', {
         method: 'POST',
         body: JSON.stringify({ label: cleanLabel, scopes }),
@@ -78,7 +81,7 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
       });
       setShowGuide(true);
       await loadTokens();
-      onToast('Connected token created. Copy the setup snippet below.');
+      onToast('Token ready. Follow the quick setup below.');
     } catch (err) {
       onToast(err?.message || 'Could not generate access token.', 'error');
     } finally {
@@ -114,7 +117,8 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
     2
   );
 
-  const examplePrompt = 'Analyze my spending style, subscriptions, points balances, and cards — give me your smartest recommendations to maximize rewards.';
+  const examplePrompt = 'Which card should I use for $65 at Whole Foods?';
+  const screenshotPrompt = 'Add these offers to my Chase Freedom Unlimited.';
   const activeTokens = tokens.filter((t) => !t.revoked);
 
   return (
@@ -124,8 +128,8 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
           <div>
             <h2 className="panel-title">Connect your AI assistant</h2>
             <p className="panel-desc">
-              Ask which card to use directly inside Antigravity, Claude, or ChatGPT using your
-              existing assistant allowance — no extra API fees.
+              One token lets Antigravity recommend cards at checkout, log purchases, and import
+              offer screenshots — no extra API fees.
             </p>
           </div>
           {activeTokens.length > 0 && (
@@ -141,18 +145,10 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
               type="button"
               className="btn btn-primary"
               disabled={creating}
-              onClick={() => createToken('Antigravity', 'read')}
+              onClick={() => createToken('Antigravity', 'write')}
             >
               <KeyRound size={15} aria-hidden="true" />
               <span>{creating ? 'Creating...' : 'Connect Antigravity'}</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={creating}
-              onClick={() => createToken('Antigravity Mobile', 'write')}
-            >
-              <span>Connect with Write Access</span>
             </button>
             {!showGuide && (
               <button
@@ -174,7 +170,8 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
             }}
           >
             <span>
-              Sync Chase, Amex, Citi, Capital One, BoA, and Wells Fargo offers directly in Chrome.
+              Install once in Chrome, then click the RewardCoach icon on Chase, Amex, Citi, Capital
+              One, BoA, or Wells Fargo — it connects automatically.
             </span>
             <a
               href="/rewardcoach-chrome-extension.zip"
@@ -189,7 +186,7 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
           <details className="advanced-details">
             <summary>
               <ChevronRight size={14} aria-hidden="true" />
-              <span>Customize label or allow logging purchases</span>
+              <span>Read-only or custom token</span>
             </summary>
             <div className="advanced-details-body">
               <div className="form-grid-2">
@@ -216,8 +213,8 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
                     value={scopeChoice}
                     onChange={(e) => setScopeChoice(e.target.value)}
                   >
-                    <option value="read">Read-only (recommendations &amp; audit)</option>
-                    <option value="write">Read + Write (also log purchases &amp; perks)</option>
+                    <option value="write">Read + Write (recommended: picks, logging &amp; offers)</option>
+                    <option value="read">Read-only (recommendations &amp; audit only)</option>
                   </select>
                 </div>
               </div>
@@ -243,37 +240,28 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
               <h2 className="panel-title">Setup instructions</h2>
               <p className="panel-desc">
                 {newToken?.token
-                  ? 'Your new token is pre-filled below. Copy it now — it will not be shown again.'
-                  : 'Create a token above to fill in your personal bearer key automatically.'}
+                  ? 'Your new token is ready below. Copy it now — it will not be shown again.'
+                  : 'Click Connect Antigravity above to generate your personal token.'}
               </p>
             </div>
             <div className="tab-bar" role="tablist" aria-label="Setup client">
               <button
                 type="button"
                 role="tab"
-                aria-selected={setupTab === 'antigravity'}
-                className={`tab-btn ${setupTab === 'antigravity' ? 'active' : ''}`}
-                onClick={() => setSetupTab('antigravity')}
+                aria-selected={setupTab === 'mobile'}
+                className={`tab-btn ${setupTab === 'mobile' ? 'active' : ''}`}
+                onClick={() => setSetupTab('mobile')}
               >
-                Antigravity
+                Mobile &amp; Quick Setup
               </button>
               <button
                 type="button"
                 role="tab"
-                aria-selected={setupTab === 'others'}
-                className={`tab-btn ${setupTab === 'others' ? 'active' : ''}`}
-                onClick={() => setSetupTab('others')}
+                aria-selected={setupTab === 'desktop'}
+                className={`tab-btn ${setupTab === 'desktop' ? 'active' : ''}`}
+                onClick={() => setSetupTab('desktop')}
               >
-                Claude / ChatGPT
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={setupTab === 'raw'}
-                className={`tab-btn ${setupTab === 'raw' ? 'active' : ''}`}
-                onClick={() => setSetupTab('raw')}
-              >
-                URL &amp; Token
+                Desktop JSON (IDE / Claude / ChatGPT)
               </button>
             </div>
           </div>
@@ -283,23 +271,90 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
               <div className="inline-notice-row">
                 <ShieldAlert size={15} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
                 <span>
-                  Save this config right away. For security, only a hash of your token is kept on the
-                  server.
+                  Save this token right away. For security, only a hash is stored on the server.
                 </span>
               </div>
             </div>
           )}
 
-          {setupTab === 'antigravity' && (
+          {setupTab === 'mobile' && (
             <div className="stack" style={{ gap: 14 }}>
               <ol className="setup-steps-list">
                 <li>
-                  Copy the JSON snippet below.
+                  Save your token as <span className="mono small">REWARDCOACH_MCP_TOKEN</span> in
+                  Antigravity secrets for Mobile / Cloud chats.
                 </li>
                 <li>
-                  In Antigravity App, open <strong>Plugins → Add → Add MCP server → + Custom</strong>{' '}
-                  (or paste into <span className="mono small">~/.gemini/config/mcp_config.json</span>{' '}
-                  for IDE/CLI).
+                  Ask which card to swipe — or drop offer screenshots directly into chat.
+                </li>
+              </ol>
+
+              <div className="row" style={{ gap: 10 }}>
+                {newToken?.token && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => copyText(newToken.token, 'mobile-tok')}
+                  >
+                    {copiedKey === 'mobile-tok' ? <Check size={14} /> : <Copy size={14} />}
+                    <span>{copiedKey === 'mobile-tok' ? 'Copied token' : 'Copy access token'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => copyText(mcpEndpoint, 'mobile-url')}
+                >
+                  {copiedKey === 'mobile-url' ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copiedKey === 'mobile-url' ? 'Copied URL' : 'Copy MCP URL'}</span>
+                </button>
+              </div>
+
+              {newToken?.token && (
+                <pre
+                  className="code-block"
+                  style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+                >
+                  {newToken.token}
+                </pre>
+              )}
+
+              <div className="stack-sm small secondary" style={{ paddingTop: 4 }}>
+                <div className="row-between">
+                  <span>Checkout pick: &ldquo;{examplePrompt}&rdquo;</span>
+                  <button
+                    type="button"
+                    className="btn-link small"
+                    onClick={() => copyText(examplePrompt, 'prompt')}
+                  >
+                    {copiedKey === 'prompt' ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+                <div className="row-between">
+                  <span>Offer screenshot: &ldquo;{screenshotPrompt}&rdquo;</span>
+                  <button
+                    type="button"
+                    className="btn-link small"
+                    onClick={() => copyText(screenshotPrompt, 'shot-prompt')}
+                  >
+                    {copiedKey === 'shot-prompt' ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {setupTab === 'desktop' && (
+            <div className="stack" style={{ gap: 14 }}>
+              <ol className="setup-steps-list">
+                <li>
+                  Copy the JSON snippet below into{' '}
+                  <span className="mono small">~/.gemini/config/mcp_config.json</span> (or
+                  Antigravity <strong>Plugins → Add → + Custom</strong>).
+                </li>
+                <li>
+                  For Claude or ChatGPT remote MCP (Streamable HTTP), use the server URL and
+                  authorization header below.
                 </li>
               </ol>
 
@@ -316,25 +371,6 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
               </div>
               <pre className="code-block">{jsonSnippet}</pre>
 
-              <div className="row-between small secondary" style={{ paddingTop: 4 }}>
-                <span>Try asking: &ldquo;{examplePrompt}&rdquo;</span>
-                <button
-                  type="button"
-                  className="btn-link small"
-                  onClick={() => copyText(examplePrompt, 'prompt')}
-                >
-                  {copiedKey === 'prompt' ? 'Copied' : 'Copy prompt'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {setupTab === 'others' && (
-            <div className="stack" style={{ gap: 12 }}>
-              <p className="small secondary">
-                RewardCoach uses stateless <strong>Streamable HTTP</strong> MCP. Paste the server
-                URL and authorization header into Claude, ChatGPT, or any remote MCP client:
-              </p>
               <div className="row-between">
                 <span className="field-label">Server URL</span>
                 <button
@@ -349,40 +385,6 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
               <pre className="code-block">{mcpEndpoint}</pre>
               <div className="field-label">Authorization header</div>
               <pre className="code-block">{`Authorization: Bearer ${snippetToken}`}</pre>
-            </div>
-          )}
-
-          {setupTab === 'raw' && (
-            <div className="stack" style={{ gap: 12 }}>
-              <div className="row-between">
-                <span className="field-label">MCP endpoint</span>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => copyText(mcpEndpoint, 'raw-url')}
-                >
-                  {copiedKey === 'raw-url' ? <Check size={14} /> : <Copy size={14} />}
-                  <span>{copiedKey === 'raw-url' ? 'Copied' : 'Copy URL'}</span>
-                </button>
-              </div>
-              <pre className="code-block">{mcpEndpoint}</pre>
-
-              <div className="row-between">
-                <span className="field-label">One-time bearer token</span>
-                {newToken?.token && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => copyText(newToken.token, 'raw-tok')}
-                  >
-                    {copiedKey === 'raw-tok' ? <Check size={14} /> : <Copy size={14} />}
-                    <span>{copiedKey === 'raw-tok' ? 'Copied' : 'Copy token'}</span>
-                  </button>
-                )}
-              </div>
-              <pre className="code-block">
-                {newToken?.token || 'Generate a token above to reveal it once.'}
-              </pre>
             </div>
           )}
         </section>

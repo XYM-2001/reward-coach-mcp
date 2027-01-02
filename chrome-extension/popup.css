@@ -552,3 +552,41 @@ select {
   text-align: center;
   line-height: 1.35;
 }
+
+.manual-details {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+
+.manual-details summary {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.manual-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.manual-details summary::before {
+  content: '▸ ';
+  display: inline-block;
+  color: var(--ink-muted);
+  transition: transform 0.14s ease;
+}
+
+.manual-details[open] summary::before {
+  content: '▾ ';
+}
+
+.manual-details summary:hover {
+  color: var(--accent);
+}
+
+.manual-details-body {
+  margin-top: 10px;
+}

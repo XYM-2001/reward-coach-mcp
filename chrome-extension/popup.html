@@ -49,42 +49,55 @@
         <section id="settingsPanel" class="card settings-panel" hidden>
           <div class="section-head">
             <h2 class="section-title">Connect to RewardCoach</h2>
-          </div>
-          <div class="field">
-            <label for="serverUrlInput" class="label">Server URL</label>
-            <input
-              id="serverUrlInput"
-              class="input"
-              type="url"
-              placeholder="https://reward-coach-m2dwuahlma-uw.a.run.app"
-              autocomplete="off"
-              spellcheck="false"
-            />
-          </div>
-          <div class="field">
-            <label for="tokenInput" class="label">Access Token</label>
-            <input
-              id="tokenInput"
-              class="input input--mono"
-              type="password"
-              placeholder="rcmcp_..."
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <p class="hint">
-              Stored locally in this browser only. Create one in RewardCoach under AI / Sync settings.
+            <p class="muted">
+              Keep RewardCoach signed in on any tab and click below — no token copy-paste needed.
             </p>
           </div>
           <div id="settingsError" class="alert alert--error" hidden></div>
           <div id="settingsSuccess" class="alert alert--success" hidden></div>
           <div class="btn-row">
-            <button id="saveConnectBtn" class="btn btn--primary" type="button">
-              Save &amp; Connect
+            <button id="autoConnectBtn" class="btn btn--primary" type="button">
+              Connect automatically
             </button>
             <button id="disconnectBtn" class="btn btn--ghost" type="button" hidden>
               Disconnect
             </button>
           </div>
+          <details id="manualDetails" class="manual-details">
+            <summary>Or enter token manually</summary>
+            <div class="manual-details-body">
+              <div class="field">
+                <label for="serverUrlInput" class="label">Server URL</label>
+                <input
+                  id="serverUrlInput"
+                  class="input"
+                  type="url"
+                  placeholder="https://reward-coach-m2dwuahlma-uw.a.run.app"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </div>
+              <div class="field">
+                <label for="tokenInput" class="label">Access Token</label>
+                <input
+                  id="tokenInput"
+                  class="input input--mono"
+                  type="password"
+                  placeholder="rcmcp_..."
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <p class="hint">
+                  Stored locally in this browser only. Create one in RewardCoach under Connect → AI Assistant.
+                </p>
+              </div>
+              <div class="btn-row">
+                <button id="saveConnectBtn" class="btn btn--secondary" type="button">
+                  Save &amp; Connect
+                </button>
+              </div>
+            </div>
+          </details>
         </section>
 
         <!-- Unsupported Tab Panel -->

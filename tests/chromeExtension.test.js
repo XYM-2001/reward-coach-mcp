@@ -542,3 +542,26 @@ test('chrome-extension files contain no secrets, personal emails, or GCP project
     }
   }
 });
+
+test('popup auto-connect UI exists and enforces isRewardCoachUrl before world: MAIN execution', () => {
+  const popupHtml = fs.readFileSync(path.join(EXT_DIR, 'popup.html'), 'utf8');
+  const popupJs = fs.readFileSync(path.join(EXT_DIR, 'popup.js'), 'utf8');
+
+  assert.match(popupHtml, /id="autoConnectBtn"/);
+  assert.match(popupHtml, /id="manualDetails"/);
+  assert.match(popupHtml, /id="serverUrlInput"/);
+  assert.match(popupHtml, /id="tokenInput"/);
+
+  assert.match(popupJs, /function isRewardCoachUrl\(/);
+  assert.match(popupJs, /window\.__rewardCoachPairExtension/);
+  assert.match(popupJs, /world:\s*'MAIN'/);
+
+  // Verify the world: 'MAIN' executeScript call sits inside tryAutoPairWithTab guarded by isRewardCoachUrl
+  const fnStart = popupJs.indexOf('async function tryAutoPairWithTab');
+  assert.ok(fnStart >= 0, 'tryAutoPairWithTab must exist');
+  const fnSlice = popupJs.slice(fnStart, fnStart + 800);
+  const guardIdx = fnSlice.indexOf('isRewardCoachUrl(tab.url)');
+  const mainIdx = fnSlice.indexOf("world: 'MAIN'");
+  assert.ok(guardIdx >= 0 && mainIdx > guardIdx, 'isRewardCoachUrl must guard world: MAIN injection');
+  assert.equal((popupJs.match(/world:\s*'MAIN'/g) || []).length, 1, 'Only one world: MAIN call allowed');
+});
