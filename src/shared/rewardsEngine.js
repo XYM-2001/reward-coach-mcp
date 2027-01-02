@@ -13,6 +13,8 @@ export const CATEGORIES = [
   { id: 'transit', label: 'Transit & Rideshare' },
   { id: 'streaming', label: 'Streaming' },
   { id: 'online_shopping', label: 'Online Shopping' },
+  { id: 'home_improvement', label: 'Home Improvement' },
+  { id: 'department_stores', label: 'Department Stores' },
   { id: 'drugstores', label: 'Drugstores' },
   { id: 'rent', label: 'Rent' },
   { id: 'other', label: 'Everything Else' },
@@ -36,6 +38,94 @@ const BENCHMARK_CPP_BY_CURRENCY = {
   'Citi ThankYou Points': 1.8,
   'Bilt Points': 2.0,
   'Wells Fargo Rewards': 1.6,
+};
+
+const CASH_FLOOR_CPP_BY_CURRENCY = {
+  'Amex Membership Rewards': 0.6,
+  'Capital One Miles': 0.5,
+  'Bilt Points': 0.55,
+  'Chase Ultimate Rewards': 1.0,
+  'Citi ThankYou Points': 1.0,
+  'Wells Fargo Rewards': 1.0,
+  'Altitude Points': 1.0,
+  'Cash Back': 1.0,
+  'Daily Cash': 1.0,
+};
+
+export const ROTATING_CALENDARS = {
+  'discover-it-cash-back': {
+    activationUrl: 'https://www.discover.com/credit-cards/cash-back/cashback-calendar.html',
+    cap: { period: 'quarterly', limit: 1500, combined: true },
+    quarters: {
+      '2026-Q4': {
+        categories: ['online_shopping', 'drugstores'],
+        rate: 5,
+        label: 'Amazon.com & Drugstores',
+        excludedMerchants: [],
+      },
+      '2027-Q1': {
+        categories: ['groceries', 'home_improvement', 'department_stores'],
+        rate: 5,
+        label: 'Grocery Stores, Home Improvement & Department Stores',
+        excludedMerchants: ['walmart', 'target'],
+      },
+    },
+    defaultQuarter: {
+      categories: ['groceries', 'home_improvement', 'department_stores'],
+      rate: 5,
+      label: 'Rotating 5% Quarterly Categories (check Discover calendar)',
+      excludedMerchants: ['walmart', 'target'],
+      isFallback: true,
+    },
+  },
+  'chase-freedom-flex': {
+    activationUrl: 'https://www.chase.com/personal/credit-cards/freedom/activate',
+    cap: { period: 'quarterly', limit: 1500, combined: true },
+    quarters: {
+      '2026-Q4': {
+        categories: ['department_stores', 'online_shopping'],
+        rate: 5,
+        label: 'Department Stores, PayPal & Old Navy',
+        excludedMerchants: [],
+      },
+      '2027-Q1': {
+        categories: ['groceries', 'streaming'],
+        rate: 5,
+        label: 'Grocery Stores & Top Streaming Services',
+        excludedMerchants: ['walmart', 'target'],
+      },
+      '2027-Q2': {
+        categories: ['gas', 'transit'],
+        rate: 5,
+        label: 'Gas Stations, EV Charging & Public Transit',
+        excludedMerchants: [],
+      },
+    },
+    defaultQuarter: {
+      categories: ['groceries', 'streaming'],
+      rate: 5,
+      label: 'Rotating 5x Quarterly Categories (check Chase calendar)',
+      excludedMerchants: ['walmart', 'target'],
+      isFallback: true,
+    },
+  },
+};
+
+const LEGACY_APPROX_MONTHLY_CAPS = {
+  'discover-it-cash-back': { groceries: 500, gas: 500 },
+  'chase-freedom-flex': { groceries: 500 },
+  'amex-blue-cash-preferred': { groceries: 500 },
+  'amex-blue-cash-everyday': { groceries: 500, online_shopping: 500, gas: 500 },
+  'amex-gold': { groceries: 2083, dining: 4166 },
+  'costco-anywhere-visa': { gas: 583 },
+  'us-bank-cash-plus': { streaming: 667, transit: 667 },
+  'boa-customized-cash': { online_shopping: 833, groceries: 833 },
+  'ink-business-preferred': { travel: 12500 },
+};
+
+const LEGACY_ROTATING_MULTIPLIERS = {
+  'discover-it-cash-back': { groceries: 5, gas: 5, other: 1 },
+  'chase-freedom-flex': { dining: 3, drugstores: 3, groceries: 5, other: 1 },
 };
 
 export const CARD_CATALOG = [
@@ -94,8 +184,10 @@ export const CARD_CATALOG = [
     rewardCurrency: 'Chase Ultimate Rewards',
     pointValueCents: 1.5,
     defaultRedemptionMode: 'manual_cashback',
-    multipliers: { dining: 3, drugstores: 3, groceries: 5, other: 1 },
-    monthlyCaps: { groceries: 500 },
+    multipliers: { dining: 3, drugstores: 3, groceries: 5, streaming: 5, other: 1 },
+    permanentMultipliers: { dining: 3, drugstores: 3, other: 1 },
+    monthlyCaps: {},
+    capRules: [],
     transferPartners: ['Pair with Sapphire/Ink for Hyatt, United, Aeroplan'],
     builtInCredits: [],
   },
@@ -109,7 +201,11 @@ export const CARD_CATALOG = [
     pointValueCents: 2.0,
     defaultRedemptionMode: 'transfer_partners',
     multipliers: { dining: 4, groceries: 4, flights: 3, other: 1 },
-    monthlyCaps: { groceries: 2083, dining: 4166 },
+    monthlyCaps: {},
+    capRules: [
+      { id: 'gold-groceries', categories: ['groceries'], period: 'annual', limit: 25000, label: 'U.S. Supermarkets' },
+      { id: 'gold-dining', categories: ['dining'], period: 'annual', limit: 50000, label: 'Restaurants Worldwide' },
+    ],
     transferPartners: ['Delta SkyMiles', 'Air France-KLM Flying Blue', 'Air Canada Aeroplan', 'ANA Mileage Club', 'British Airways Avios', 'Hilton Honors'],
     builtInCredits: [
       { title: '$10 Monthly Dining Credit', category: 'dining', merchant: '', rewardAmount: 10, cadence: 'monthly' },
@@ -147,7 +243,10 @@ export const CARD_CATALOG = [
     pointValueCents: 1.0,
     defaultRedemptionMode: 'manual_cashback',
     multipliers: { groceries: 6, streaming: 6, transit: 3, gas: 3, other: 1 },
-    monthlyCaps: { groceries: 500 },
+    monthlyCaps: {},
+    capRules: [
+      { id: 'bcp-groceries', categories: ['groceries'], period: 'annual', limit: 6000, label: 'U.S. Supermarkets' },
+    ],
     transferPartners: [],
     builtInCredits: [
       { title: '$10 Monthly Disney Streaming Credit', category: 'streaming', merchant: 'Disney', rewardAmount: 10, cadence: 'monthly' },
@@ -163,7 +262,12 @@ export const CARD_CATALOG = [
     pointValueCents: 1.0,
     defaultRedemptionMode: 'manual_cashback',
     multipliers: { groceries: 3, online_shopping: 3, gas: 3, other: 1 },
-    monthlyCaps: { groceries: 500, online_shopping: 500, gas: 500 },
+    monthlyCaps: {},
+    capRules: [
+      { id: 'bce-groceries', categories: ['groceries'], period: 'annual', limit: 6000, label: 'U.S. Supermarkets' },
+      { id: 'bce-online', categories: ['online_shopping'], period: 'annual', limit: 6000, label: 'U.S. Online Retail' },
+      { id: 'bce-gas', categories: ['gas'], period: 'annual', limit: 6000, label: 'U.S. Gas Stations' },
+    ],
     transferPartners: [],
     builtInCredits: [
       { title: '$7 Monthly Disney Bundle Credit', category: 'streaming', merchant: 'Disney', rewardAmount: 7, cadence: 'monthly' },
@@ -224,6 +328,9 @@ export const CARD_CATALOG = [
     defaultRedemptionMode: 'manual_cashback',
     multipliers: { groceries: 5, dining: 1, gas: 1, transit: 1, other: 1 },
     monthlyCaps: { groceries: 500 },
+    capRules: [
+      { id: 'custom-cash-top', categories: ['groceries'], period: 'monthly', limit: 500, label: 'Top Eligible Category' },
+    ],
     transferPartners: ['Pair with Strata Premier for Flying Blue, JetBlue, Wyndham'],
     builtInCredits: [],
   },
@@ -308,8 +415,10 @@ export const CARD_CATALOG = [
     rewardCurrency: 'Cash Back',
     pointValueCents: 1.0,
     defaultRedemptionMode: 'manual_cashback',
-    multipliers: { groceries: 5, gas: 5, other: 1 },
-    monthlyCaps: { groceries: 500, gas: 500 },
+    multipliers: { groceries: 5, home_improvement: 5, department_stores: 5, other: 1 },
+    permanentMultipliers: { other: 1 },
+    monthlyCaps: {},
+    capRules: [],
     transferPartners: [],
     builtInCredits: [],
   },
@@ -351,7 +460,10 @@ export const CARD_CATALOG = [
     pointValueCents: 1.0,
     defaultRedemptionMode: 'manual_cashback',
     multipliers: { gas: 4, dining: 3, travel: 3, flights: 3, hotels: 3, groceries: 2, other: 1 },
-    monthlyCaps: { gas: 583 },
+    monthlyCaps: {},
+    capRules: [
+      { id: 'costco-gas', categories: ['gas'], period: 'annual', limit: 7000, label: 'Gas & EV Charging' },
+    ],
     transferPartners: [],
     builtInCredits: [],
   },
@@ -381,7 +493,10 @@ export const CARD_CATALOG = [
     pointValueCents: 1.0,
     defaultRedemptionMode: 'manual_cashback',
     multipliers: { streaming: 5, transit: 5, gas: 2, groceries: 2, dining: 2, other: 1 },
-    monthlyCaps: { streaming: 667, transit: 667 },
+    monthlyCaps: {},
+    capRules: [
+      { id: 'cashplus-5pct', categories: ['streaming', 'transit'], period: 'quarterly', limit: 2000, combined: true, label: '5% Chosen Categories (combined)' },
+    ],
     transferPartners: [],
     builtInCredits: [],
   },
@@ -409,7 +524,10 @@ export const CARD_CATALOG = [
     pointValueCents: 1.0,
     defaultRedemptionMode: 'manual_cashback',
     multipliers: { online_shopping: 3, groceries: 2, other: 1 },
-    monthlyCaps: { online_shopping: 833, groceries: 833 },
+    monthlyCaps: {},
+    capRules: [
+      { id: 'boa-bonus', categories: ['online_shopping', 'groceries'], period: 'quarterly', limit: 2500, combined: true, label: '3% Choice + 2% Grocery (combined)' },
+    ],
     transferPartners: [],
     builtInCredits: [],
   },
@@ -423,7 +541,10 @@ export const CARD_CATALOG = [
     pointValueCents: 2.0,
     defaultRedemptionMode: 'transfer_partners',
     multipliers: { travel: 3, flights: 3, hotels: 3, transit: 3, online_shopping: 3, other: 1 },
-    monthlyCaps: { travel: 12500 },
+    monthlyCaps: {},
+    capRules: [
+      { id: 'ink-3x', categories: ['travel', 'flights', 'hotels', 'transit', 'online_shopping'], period: 'annual', limit: 150000, combined: true, label: '3x Combined Bonus Categories' },
+    ],
     transferPartners: ['World of Hyatt', 'United MileagePlus', 'Air Canada Aeroplan', 'Air France-KLM Flying Blue', 'Southwest Rapid Rewards'],
     builtInCredits: [],
   },
@@ -634,6 +755,32 @@ const MERCHANT_RULES = [
   ['greystar', 'rent'],
   ['rent', 'rent'],
 
+  // Home Improvement
+  ['home depot', 'home_improvement'],
+  ['lowes', 'home_improvement'],
+  ['lowe\'s', 'home_improvement'],
+  ['ace hardware', 'home_improvement'],
+  ['menards', 'home_improvement'],
+  ['harbor freight', 'home_improvement'],
+  ['sherwin-williams', 'home_improvement'],
+  ['sherwin williams', 'home_improvement'],
+  ['tractor supply', 'home_improvement'],
+  ['floor & decor', 'home_improvement'],
+  ['true value', 'home_improvement'],
+
+  // Department Stores
+  ['macy', 'department_stores'],
+  ['nordstrom', 'department_stores'],
+  ['bloomingdale', 'department_stores'],
+  ['kohl', 'department_stores'],
+  ['dillard', 'department_stores'],
+  ['jcpenney', 'department_stores'],
+  ['neiman marcus', 'department_stores'],
+  ['saks fifth', 'department_stores'],
+  ['saks off 5th', 'department_stores'],
+  ['belk', 'department_stores'],
+  ['von maur', 'department_stores'],
+
   // Online Shopping
   ['amazon', 'online_shopping'],
   ['amzn', 'online_shopping'],
@@ -646,7 +793,6 @@ const MERCHANT_RULES = [
   ['nike', 'online_shopping'],
   ['uniqlo', 'online_shopping'],
   ['sephora', 'online_shopping'],
-  ['nordstrom', 'online_shopping'],
   ['wayfair', 'online_shopping'],
   ['chewy', 'online_shopping'],
   ['target.com', 'online_shopping'],
@@ -691,17 +837,72 @@ function isoDateDaysOffset(daysOffset, baseDate = new Date()) {
   return d.toISOString().slice(0, 10);
 }
 
+function parseUtcDate(dateOrStr, fallbackDate = new Date()) {
+  if (dateOrStr instanceof Date && !Number.isNaN(dateOrStr.getTime())) {
+    return dateOrStr;
+  }
+  const s = String(dateOrStr || '').trim();
+  const ymd = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (ymd) {
+    return new Date(Date.UTC(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 12, 0, 0));
+  }
+  const ym = s.match(/^(\d{4})-(\d{2})$/);
+  if (ym) {
+    return new Date(Date.UTC(Number(ym[1]), Number(ym[2]) - 1, 15, 12, 0, 0));
+  }
+  if (s) {
+    const parsed = new Date(s);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+  return fallbackDate instanceof Date && !Number.isNaN(fallbackDate.getTime()) ? fallbackDate : new Date();
+}
+
 function monthKey(dateStr, fallbackDate = new Date()) {
   const s = String(dateStr || '').trim();
   if (/^\d{4}-\d{2}/.test(s)) return s.slice(0, 7);
-  const parsed = new Date(s);
-  if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 7);
-  return fallbackDate.toISOString().slice(0, 7);
+  return parseUtcDate(dateStr, fallbackDate).toISOString().slice(0, 7);
+}
+
+/**
+ * Return UTC quarter identifier such as "2027-Q1".
+ */
+export function quarterKey(dateOrStr, fallbackDate = new Date()) {
+  const d = parseUtcDate(dateOrStr, fallbackDate);
+  const q = Math.floor(d.getUTCMonth() / 3) + 1;
+  return `${d.getUTCFullYear()}-Q${q}`;
+}
+
+/**
+ * Return UTC year identifier such as "2027".
+ */
+export function yearKey(dateOrStr, fallbackDate = new Date()) {
+  const s = String(dateOrStr || '').trim();
+  if (/^\d{4}/.test(s)) return s.slice(0, 4);
+  return String(parseUtcDate(dateOrStr, fallbackDate).getUTCFullYear());
+}
+
+/**
+ * Return human-readable next reset date for a monthly, quarterly, or annual cap.
+ */
+export function nextPeriodResetLabel(period, now = new Date()) {
+  if (period === 'monthly') return '1st of next month';
+  if (period === 'annual') return 'Jan 1';
+  if (period === 'quarterly') {
+    const d = parseUtcDate(now);
+    const q = Math.floor(d.getUTCMonth() / 3) + 1;
+    if (q === 1) return 'Apr 1';
+    if (q === 2) return 'Jul 1';
+    if (q === 3) return 'Oct 1';
+    return 'Jan 1';
+  }
+  return 'next period';
 }
 
 function normalizeCategory(cat) {
   const norm = normalizeText(cat).replace(/[\s&-]+/g, '_');
   if (CATEGORY_IDS.has(norm)) return norm;
+  if (/home_improv|hardware|lumber|garden_center/.test(norm)) return 'home_improvement';
+  if (/department_store/.test(norm)) return 'department_stores';
   if (/restaurant|food|dining|bar|coffee|eat/.test(norm)) return 'dining';
   if (/grocer|supermarket|market/.test(norm)) return 'groceries';
   if (/flight|airfare|airline/.test(norm)) return 'flights';
@@ -753,8 +954,143 @@ function resolvePotentialCpp(card) {
   return Math.max(toNumber(card?.pointValueCents, 1.0), 1.8);
 }
 
-function resolveMultiplier(card, category) {
-  const mults = card?.multipliers && typeof card.multipliers === 'object' ? card.multipliers : {};
+function mapsMatch(a, b) {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const aKeys = Object.keys(a).filter((k) => a[k] != null);
+  const bKeys = Object.keys(b).filter((k) => b[k] != null);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((k) => Object.hasOwn(b, k) && Number(a[k]) === Number(b[k]));
+}
+
+function isLegacyApproxMonthlyCaps(catalogId, caps) {
+  if (!caps || typeof caps !== 'object') return true;
+  const keys = Object.keys(caps).filter((k) => toNumber(caps[k], 0) > 0);
+  if (keys.length === 0) return true;
+  const legacy = LEGACY_APPROX_MONTHLY_CAPS[catalogId];
+  if (!legacy) return false;
+  // Treat exact match or strict subset with identical legacy values (e.g. { groceries: 2083 } on amex-gold) as legacy
+  return keys.every((k) => Object.hasOwn(legacy, k) && toNumber(caps[k], 0) === toNumber(legacy[k], 0));
+}
+
+function isDefaultOrLegacyRotatingMultipliers(catalog, calendar, mults) {
+  if (!mults || typeof mults !== 'object') return true;
+  const keys = Object.keys(mults).filter((k) => mults[k] != null);
+  if (keys.length === 0) return true;
+  const cid = catalog.catalogId;
+  const perm = catalog.permanentMultipliers || { other: 1 };
+  if (mapsMatch(mults, catalog.multipliers)) return true;
+  if (mapsMatch(mults, perm)) return true;
+  if (LEGACY_ROTATING_MULTIPLIERS[cid] && mapsMatch(mults, LEGACY_ROTATING_MULTIPLIERS[cid])) return true;
+  const allQuarters = [
+    ...Object.values(calendar.quarters || {}),
+    ...(calendar.defaultQuarter ? [calendar.defaultQuarter] : []),
+  ];
+  for (const qObj of allQuarters) {
+    const merged = { ...perm };
+    for (const cat of qObj.categories || []) {
+      merged[cat] = qObj.rate;
+    }
+    if (mapsMatch(mults, merged)) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolve a card's active multipliers, rotating quarterly calendar metadata, and
+ * real-world capRules at runtime without mutating stored Firestore schemas.
+ */
+export function getCardActiveBonusContext(card, now = new Date()) {
+  const catalog = lookupCatalogCard(card);
+  const catalogId = catalog?.catalogId || '';
+  const calendar = catalogId ? ROTATING_CALENDARS[catalogId] || null : null;
+  const qKey = quarterKey(now);
+
+  let rotatingQuarter = null;
+  if (calendar) {
+    const qEntry = calendar.quarters?.[qKey] || calendar.defaultQuarter;
+    if (qEntry) {
+      rotatingQuarter = {
+        quarter: qKey,
+        categories: [...(qEntry.categories || [])],
+        rate: qEntry.rate,
+        label: qEntry.label,
+        excludedMerchants: [...(qEntry.excludedMerchants || [])],
+        activationUrl: calendar.activationUrl,
+        capLimit: calendar.cap?.limit || 1500,
+        period: calendar.cap?.period || 'quarterly',
+        isFallback: Boolean(qEntry.isFallback),
+      };
+    }
+  }
+
+  const storedMults = card?.multipliers && typeof card.multipliers === 'object' ? card.multipliers : {};
+  let effectiveMultipliers = { ...storedMults };
+  if (rotatingQuarter && catalog && isDefaultOrLegacyRotatingMultipliers(catalog, calendar, storedMults)) {
+    const perm = catalog.permanentMultipliers || { other: 1 };
+    effectiveMultipliers = { ...perm };
+    for (const cat of rotatingQuarter.categories) {
+      effectiveMultipliers[cat] = rotatingQuarter.rate;
+    }
+  }
+
+  const storedCaps = card?.monthlyCaps && typeof card.monthlyCaps === 'object' ? card.monthlyCaps : {};
+  const hasCustomStoredCaps = Object.keys(storedCaps).some((k) => toNumber(storedCaps[k], 0) > 0)
+    && !isLegacyApproxMonthlyCaps(catalogId, storedCaps);
+
+  let capRules = [];
+  if (hasCustomStoredCaps) {
+    capRules = Object.entries(storedCaps)
+      .filter(([, v]) => toNumber(v, 0) > 0)
+      .map(([cat, v]) => ({
+        id: `custom-${cat}`,
+        categories: [cat],
+        period: 'monthly',
+        limit: toNumber(v, 0),
+        combined: false,
+        label: cat.replace(/_/g, ' '),
+        isRotating: false,
+      }));
+  } else {
+    if (rotatingQuarter && rotatingQuarter.categories.length > 0) {
+      capRules.push({
+        id: `rotating-${rotatingQuarter.quarter}`,
+        categories: [...rotatingQuarter.categories],
+        period: rotatingQuarter.period || 'quarterly',
+        limit: rotatingQuarter.capLimit || 1500,
+        combined: true,
+        label: `${rotatingQuarter.quarter} 5% Rotating (${rotatingQuarter.label})`,
+        isRotating: true,
+      });
+    }
+    if (Array.isArray(catalog?.capRules) && catalog.capRules.length > 0) {
+      capRules.push(...catalog.capRules.map((r) => ({ ...r, categories: [...r.categories], combined: Boolean(r.combined), isRotating: false })));
+    } else if (!rotatingQuarter && Object.keys(storedCaps).length > 0) {
+      capRules = Object.entries(storedCaps)
+        .filter(([, v]) => toNumber(v, 0) > 0)
+        .map(([cat, v]) => ({
+          id: `monthly-${cat}`,
+          categories: [cat],
+          period: 'monthly',
+          limit: toNumber(v, 0),
+          combined: false,
+          label: cat.replace(/_/g, ' '),
+          isRotating: false,
+        }));
+    }
+  }
+
+  return {
+    catalog,
+    rotatingQuarter,
+    effectiveMultipliers,
+    capRules,
+  };
+}
+
+function resolveMultiplier(cardOrMults, category) {
+  const mults = cardOrMults?.multipliers && typeof cardOrMults.multipliers === 'object'
+    ? cardOrMults.multipliers
+    : (cardOrMults && typeof cardOrMults === 'object' ? cardOrMults : {});
   const baseMultiplier = toNumber(mults.other, 1);
   if (category && mults[category] != null) {
     return { catMultiplier: toNumber(mults[category], baseMultiplier), baseMultiplier, matchedKey: category };
@@ -765,34 +1101,121 @@ function resolveMultiplier(card, category) {
   return { catMultiplier: baseMultiplier, baseMultiplier, matchedKey: 'other' };
 }
 
-function getEffectiveCap(card, category, matchedKey) {
-  const caps = card?.monthlyCaps && typeof card.monthlyCaps === 'object' ? card.monthlyCaps : {};
-  if (category && caps[category] != null && toNumber(caps[category], 0) > 0) {
-    return { capAmount: toNumber(caps[category], 0), capKey: category };
-  }
-  if (matchedKey && caps[matchedKey] != null && toNumber(caps[matchedKey], 0) > 0) {
-    return { capAmount: toNumber(caps[matchedKey], 0), capKey: matchedKey };
-  }
-  return { capAmount: Infinity, capKey: null };
-}
-
-function computeMonthlySpendMap(transactions, targetMonth) {
-  const spendMap = new Map();
-  if (!Array.isArray(transactions)) return spendMap;
-  for (const tx of transactions) {
-    const amt = toNumber(tx?.amount, 0);
-    if (amt <= 0) continue;
-    if (monthKey(tx?.date) !== targetMonth) continue;
-    const cid = tx.cardId || '';
-    const cat = tx.category ? normalizeCategory(tx.category) : inferCategory(tx.merchant);
-    const key = `${cid}::${cat}`;
-    spendMap.set(key, (spendMap.get(key) || 0) + amt);
-    if (cat === 'flights' || cat === 'hotels') {
-      const tKey = `${cid}::travel`;
-      spendMap.set(tKey, (spendMap.get(tKey) || 0) + amt);
+function findMatchingCapRule(capRules, category, matchedKey, { excludeRotating = false } = {}) {
+  if (!Array.isArray(capRules) || capRules.length === 0) return null;
+  for (const rule of capRules) {
+    if (excludeRotating && rule.isRotating) continue;
+    const cats = rule.categories || [];
+    if (cats.includes(category) || (matchedKey && cats.includes(matchedKey))) {
+      return rule;
+    }
+    if ((category === 'flights' || category === 'hotels') && cats.includes('travel')) {
+      return rule;
     }
   }
-  return spendMap;
+  return null;
+}
+
+function computePeriodSpendMaps(transactions, now = new Date()) {
+  const mKey = monthKey(now, now);
+  const qKey = quarterKey(now, now);
+  const yKey = yearKey(now, now);
+  const monthly = new Map();
+  const quarterly = new Map();
+  const annual = new Map();
+
+  if (Array.isArray(transactions)) {
+    for (const tx of transactions) {
+      const amt = toNumber(tx?.amount, 0);
+      if (amt <= 0) continue;
+      const cid = tx.cardId || '';
+      const cat = tx.category ? normalizeCategory(tx.category) : inferCategory(tx.merchant);
+      const key = `${cid}::${cat}`;
+      const txM = monthKey(tx?.date, now);
+      const txQ = quarterKey(tx?.date, now);
+      const txY = yearKey(tx?.date, now);
+      if (txM === mKey) monthly.set(key, (monthly.get(key) || 0) + amt);
+      if (txQ === qKey) quarterly.set(key, (quarterly.get(key) || 0) + amt);
+      if (txY === yKey) annual.set(key, (annual.get(key) || 0) + amt);
+    }
+  }
+
+  return {
+    monthly,
+    quarterly,
+    annual,
+    monthlyKey: mKey,
+    quarterlyKey: qKey,
+    annualKey: yKey,
+  };
+}
+
+function getCapRuleUsedSpend(spendMaps, cardId, capRule) {
+  if (!spendMaps || !capRule) return 0;
+  const periodMap = capRule.period === 'annual'
+    ? spendMaps.annual
+    : capRule.period === 'quarterly'
+      ? spendMaps.quarterly
+      : spendMaps.monthly;
+  if (!periodMap) return 0;
+  const catSet = new Set(capRule.categories || []);
+  // Expand travel to cover flights/hotels once without double-counting
+  if (catSet.has('travel')) {
+    catSet.add('flights');
+    catSet.add('hotels');
+  }
+  let used = 0;
+  for (const cat of catSet) {
+    used += periodMap.get(`${cardId}::${cat}`) || 0;
+  }
+  return round2(used);
+}
+
+/**
+ * Return cap utilization and remaining headroom for every active cap rule on a card.
+ */
+export function computeCardCapHeadroom(card, transactions = [], now = new Date(), _spendMaps = null) {
+  const cardId = getCardId(card);
+  const { capRules } = getCardActiveBonusContext(card, now);
+  if (!capRules.length) return [];
+  const spendMaps = _spendMaps || computePeriodSpendMaps(transactions, now);
+
+  return capRules.map((rule) => {
+    const usedUsd = getCapRuleUsedSpend(spendMaps, cardId, rule);
+    const capAmount = toNumber(rule.limit, 0);
+    const remainingUsd = round2(Math.max(0, capAmount - usedUsd));
+    const pctUsed = capAmount > 0 ? Math.round((usedUsd / capAmount) * 100) : 0;
+    const periodKey = rule.period === 'annual'
+      ? spendMaps.annualKey
+      : rule.period === 'quarterly'
+        ? spendMaps.quarterlyKey
+        : spendMaps.monthlyKey;
+    return {
+      id: rule.id,
+      period: rule.period,
+      periodKey,
+      categories: [...rule.categories],
+      combined: Boolean(rule.combined),
+      capAmount,
+      usedUsd,
+      remainingUsd,
+      pctUsed,
+      label: rule.label,
+      resetLabel: nextPeriodResetLabel(rule.period, now),
+      isRotating: Boolean(rule.isRotating),
+    };
+  });
+}
+
+function isMerchantExcludedFromRotating(rotatingQuarter, merchant, category) {
+  if (!rotatingQuarter || !rotatingQuarter.categories.includes(category)) return false;
+  const excluded = rotatingQuarter.excludedMerchants || [];
+  if (!excluded.length || !merchant) return false;
+  const norm = normalizeText(merchant);
+  return excluded.some((term) => {
+    const re = new RegExp(`\\b${escapeRegex(term)}\\b`, 'i');
+    return re.test(norm);
+  });
 }
 
 function isOfferActive(offer, now = new Date()) {
@@ -895,8 +1318,137 @@ export function inferCategory(merchant) {
   return 'other';
 }
 
+function formatCapPeriodWord(period, periodKey) {
+  if (period === 'annual') return `Annual (${periodKey})`;
+  if (period === 'quarterly') return `Quarterly (${periodKey})`;
+  return 'Monthly';
+}
+
+function formatCapShortSuffix(period) {
+  if (period === 'annual') return '/yr';
+  if (period === 'quarterly') return '/qtr';
+  return '/mo';
+}
+
+function buildPerspectives(cleaned, best, safeAmount) {
+  if (!Array.isArray(cleaned) || cleaned.length === 0 || !best) {
+    return {
+      maxValue: null,
+      cashBack: null,
+      offerHarvest: null,
+      welcomeBonus: null,
+      capSafe: null,
+    };
+  }
+
+  const maxValueCard = [...cleaned].sort((a, b) => {
+    if (b.travelValueUsd !== a.travelValueUsd) return b.travelValueUsd - a.travelValueUsd;
+    if (b.totalValueUsd !== a.totalValueUsd) return b.totalValueUsd - a.totalValueUsd;
+    return b.effectivePct - a.effectivePct;
+  })[0];
+
+  const cashBackCard = [...cleaned].sort((a, b) => {
+    if (b.cashBackValueUsd !== a.cashBackValueUsd) return b.cashBackValueUsd - a.cashBackValueUsd;
+    if (b.cashBackEffectivePct !== a.cashBackEffectivePct) return b.cashBackEffectivePct - a.cashBackEffectivePct;
+    if (a._isTransferable !== b._isTransferable) return a._isTransferable ? 1 : -1;
+    return b.totalValueUsd - a.totalValueUsd;
+  })[0];
+
+  const offerCandidates = cleaned.filter((r) => r.offerCreditUsd > 0);
+  const offerCard = offerCandidates.length > 0
+    ? [...offerCandidates].sort((a, b) => {
+        if (b.offerCreditUsd !== a.offerCreditUsd) return b.offerCreditUsd - a.offerCreditUsd;
+        return b.totalValueUsd - a.totalValueUsd;
+      })[0]
+    : null;
+
+  const subCandidates = cleaned.filter((r) => (r.welcomeBonusIncrementalUsd || 0) > 0);
+  const subCard = subCandidates.length > 0
+    ? [...subCandidates].sort((a, b) => {
+        const aScore = a.totalValueUsd + (a.welcomeBonusIncrementalUsd || 0);
+        const bScore = b.totalValueUsd + (b.welcomeBonusIncrementalUsd || 0);
+        if (bScore !== aScore) return bScore - aScore;
+        return (b.welcomeBonusIncrementalUsd || 0) - (a.welcomeBonusIncrementalUsd || 0);
+      })[0]
+    : null;
+
+  let capSafeCard = null;
+  if (best.capStatus && (best.capStatus.pctUsed >= 70 || best.capStatus.willOverflow)) {
+    const safeAlts = cleaned.filter(
+      (r) => r.cardId !== best.cardId && (!r.capStatus || (!r.capStatus.willOverflow && r.capStatus.pctUsed < 80))
+    );
+    capSafeCard = safeAlts[0] || null;
+  }
+
+  return {
+    maxValue: maxValueCard
+      ? {
+          cardId: maxValueCard.cardId,
+          cardName: maxValueCard.cardName,
+          valueUsd: maxValueCard.travelValueUsd,
+          effectivePct: maxValueCard.travelEffectivePct,
+          headline: `${maxValueCard.cardName} (${maxValueCard.travelEffectivePct}% travel value)`,
+          reason: maxValueCard.offerCreditUsd > 0
+            ? `~$${maxValueCard.travelValueUsd.toFixed(2)} incl. $${maxValueCard.offerCreditUsd.toFixed(2)} offer/credit`
+            : `~$${maxValueCard.travelValueUsd.toFixed(2)} at max transfer value`,
+        }
+      : null,
+    cashBack: cashBackCard
+      ? {
+          cardId: cashBackCard.cardId,
+          cardName: cashBackCard.cardName,
+          valueUsd: cashBackCard.cashBackValueUsd,
+          effectivePct: cashBackCard.cashBackEffectivePct,
+          headline: `${cashBackCard.cardName} (${cashBackCard.cashBackEffectivePct}% cash back)`,
+          reason: cashBackCard._isTransferable
+            ? `~$${cashBackCard.cashBackValueUsd.toFixed(2)} cash-out floor`
+            : `~$${cashBackCard.cashBackValueUsd.toFixed(2)} direct cash value`,
+        }
+      : null,
+    offerHarvest: offerCard
+      ? {
+          cardId: offerCard.cardId,
+          cardName: offerCard.cardName,
+          valueUsd: offerCard.totalValueUsd,
+          effectivePct: offerCard.effectivePct,
+          offerCreditUsd: offerCard.offerCreditUsd,
+          headline: `${offerCard.cardName} (+$${offerCard.offerCreditUsd.toFixed(2)} offer/credit)`,
+          reason: offerCard.matchedOffers[0]?.title || `Saves $${offerCard.offerCreditUsd.toFixed(2)} on $${safeAmount.toFixed(0)}`,
+        }
+      : null,
+    welcomeBonus: subCard
+      ? {
+          cardId: subCard.cardId,
+          cardName: subCard.cardName,
+          valueUsd: round2(subCard.totalValueUsd + (subCard.welcomeBonusIncrementalUsd || 0)),
+          effectivePct: safeAmount > 0
+            ? round2(((subCard.totalValueUsd + (subCard.welcomeBonusIncrementalUsd || 0)) / safeAmount) * 100)
+            : subCard.effectivePct,
+          welcomeBonusIncrementalUsd: subCard.welcomeBonusIncrementalUsd,
+          headline: `${subCard.cardName} (+$${subCard.welcomeBonusIncrementalUsd.toFixed(2)} toward bonus)`,
+          reason: `Combined $${round2(subCard.totalValueUsd + subCard.welcomeBonusIncrementalUsd).toFixed(2)} incl. welcome bonus progress`,
+        }
+      : null,
+    capSafe: capSafeCard
+      ? {
+          cardId: capSafeCard.cardId,
+          cardName: capSafeCard.cardName,
+          valueUsd: capSafeCard.totalValueUsd,
+          effectivePct: capSafeCard.effectivePct,
+          ...(capSafeCard.capStatus ? { capRemainingUsd: capSafeCard.capStatus.remainingUsd } : {}),
+          headline: `${capSafeCard.cardName} (${capSafeCard.effectivePct}% · headroom open)`,
+          reason: capSafeCard.capStatus
+            ? `$${capSafeCard.capStatus.remainingUsd.toLocaleString()} left on ${capSafeCard.capStatus.periodKey} cap`
+            : `Uncapped backup while ${best.cardName} is at ${best.capStatus.pctUsed}%`,
+        }
+      : null,
+  };
+}
+
 /**
- * Rank wallet cards for a purchase considering multipliers, CPP, monthly caps, offers, credits, and welcome bonuses.
+ * Rank wallet cards for a purchase considering multipliers, CPP, multi-period combined caps,
+ * rotating 5% calendars & merchant exclusions, offers, credits, welcome bonuses, and
+ * multi-perspective trade-offs (travel value, cash back, offers, welcome bonus, cap headroom).
  */
 export function recommendCard({
   cards = [],
@@ -909,6 +1461,7 @@ export function recommendCard({
   now = new Date(),
   _offerBudgetMap = null,
   _spendMap = null,
+  _spendMaps = null,
 } = {}) {
   const safeAmount = Math.max(0, toNumber(amount, 50));
   const explicitCat = category ? normalizeCategory(category) : '';
@@ -916,8 +1469,16 @@ export function recommendCard({
     ? explicitCat
     : inferCategory(merchant);
 
-  const currentMonth = now.toISOString().slice(0, 7);
-  const spendMap = _spendMap || computeMonthlySpendMap(transactions, currentMonth);
+  const spendMaps = _spendMaps || (_spendMap
+    ? {
+        monthly: _spendMap,
+        quarterly: _spendMap,
+        annual: _spendMap,
+        monthlyKey: monthKey(now, now),
+        quarterlyKey: quarterKey(now, now),
+        annualKey: yearKey(now, now),
+      }
+    : computePeriodSpendMaps(transactions, now));
   const activeOffers = Array.isArray(offers) ? offers.filter((o) => isOfferActive(o, now)) : [];
 
   const recommendations = (Array.isArray(cards) ? cards : []).map((card) => {
@@ -926,30 +1487,93 @@ export function recommendCard({
     const issuer = card.issuer || '';
     const rewardCurrency = card.rewardCurrency || 'Points';
     const pointValueCents = toNumber(card.pointValueCents, 1.0);
+    const transferable = isTransferableCurrency(card);
 
-    const { catMultiplier, baseMultiplier, matchedKey } = resolveMultiplier(card, inferredCategory);
-    const { capAmount, capKey } = getEffectiveCap(card, inferredCategory, matchedKey);
-    const usedCapSpend = capKey ? (spendMap.get(`${cardId}::${capKey}`) || 0) : 0;
+    const { catalog, rotatingQuarter, effectiveMultipliers, capRules } = getCardActiveBonusContext(card, now);
+    const excludedFromRotating = isMerchantExcludedFromRotating(rotatingQuarter, merchant, inferredCategory);
 
-    let cappedPortion = safeAmount;
-    let overflowPortion = 0;
+    let resolvedMult;
+    if (excludedFromRotating) {
+      const perm = catalog?.permanentMultipliers || { other: toNumber(effectiveMultipliers.other, 1) };
+      resolvedMult = resolveMultiplier(perm, inferredCategory);
+    } else {
+      resolvedMult = resolveMultiplier(effectiveMultipliers, inferredCategory);
+    }
+    const { catMultiplier, baseMultiplier, matchedKey } = resolvedMult;
+
     const warnings = [];
     const reasons = [];
 
-    if (Number.isFinite(capAmount) && catMultiplier > baseMultiplier) {
+    if (excludedFromRotating && rotatingQuarter) {
+      warnings.push(
+        `${merchant || 'This merchant'} is excluded from ${cardName}'s ${rotatingQuarter.quarter} ${rotatingQuarter.rate}% bonus (${rotatingQuarter.label}); earning ${catMultiplier}x.`
+      );
+    }
+
+    const matchingCapRule = findMatchingCapRule(capRules, inferredCategory, matchedKey, {
+      excludeRotating: excludedFromRotating,
+    });
+    let cappedPortion = safeAmount;
+    let overflowPortion = 0;
+    let capStatus = null;
+
+    if (matchingCapRule && matchingCapRule.limit > 0) {
+      const periodKey = matchingCapRule.period === 'annual'
+        ? spendMaps.annualKey
+        : matchingCapRule.period === 'quarterly'
+          ? spendMaps.quarterlyKey
+          : spendMaps.monthlyKey;
+      const usedCapSpend = getCapRuleUsedSpend(spendMaps, cardId, matchingCapRule);
+      const capAmount = matchingCapRule.limit;
       const remainingCap = Math.max(0, capAmount - usedCapSpend);
-      if (remainingCap <= 0) {
-        cappedPortion = 0;
-        overflowPortion = safeAmount;
-        warnings.push(`Monthly $${capAmount.toLocaleString()} ${capKey.replace('_', ' ')} cap reached; earning ${baseMultiplier}x base rate.`);
-      } else if (safeAmount > remainingCap) {
-        cappedPortion = remainingCap;
-        overflowPortion = safeAmount - remainingCap;
-        warnings.push(`Only $${round2(remainingCap)} left under $${capAmount.toLocaleString()}/mo ${capKey.replace('_', ' ')} cap.`);
-      } else if (usedCapSpend / capAmount >= 0.8) {
-        warnings.push(`${Math.round((usedCapSpend / capAmount) * 100)}% of monthly ${capKey.replace('_', ' ')} cap used ($${round2(usedCapSpend)}/$${capAmount}).`);
+      const pctUsed = Math.round((usedCapSpend / capAmount) * 100);
+      const willOverflow = safeAmount > remainingCap;
+
+      capStatus = {
+        period: matchingCapRule.period,
+        periodKey,
+        capAmount,
+        usedUsd: usedCapSpend,
+        remainingUsd: round2(remainingCap),
+        pctUsed,
+        willOverflow,
+        combined: Boolean(matchingCapRule.combined),
+        label: matchingCapRule.label,
+        resetLabel: nextPeriodResetLabel(matchingCapRule.period, now),
+      };
+
+      if (catMultiplier > baseMultiplier) {
+        const periodWord = formatCapPeriodWord(matchingCapRule.period, periodKey);
+        const suffix = formatCapShortSuffix(matchingCapRule.period);
+        if (remainingCap <= 0) {
+          cappedPortion = 0;
+          overflowPortion = safeAmount;
+          warnings.push(
+            `${periodWord} $${capAmount.toLocaleString()} ${matchingCapRule.label} cap reached; earning ${baseMultiplier}x base rate.`
+          );
+        } else if (safeAmount > remainingCap) {
+          cappedPortion = remainingCap;
+          overflowPortion = safeAmount - remainingCap;
+          warnings.push(
+            `Only $${round2(remainingCap)} left under ${periodWord.toLowerCase()} $${capAmount.toLocaleString()}${suffix} ${matchingCapRule.label} cap.`
+          );
+        } else if (usedCapSpend / capAmount >= 0.8) {
+          warnings.push(
+            `${pctUsed}% of ${periodWord.toLowerCase()} ${matchingCapRule.label} cap used ($${round2(usedCapSpend)}/$${capAmount.toLocaleString()}).`
+          );
+        }
       }
     }
+
+    const rotatingCategoryActive = !excludedFromRotating
+      && rotatingQuarter
+      && rotatingQuarter.categories.includes(inferredCategory)
+      ? {
+          quarter: rotatingQuarter.quarter,
+          label: rotatingQuarter.label,
+          activationUrl: rotatingQuarter.activationUrl,
+        }
+      : null;
 
     const pointsEarned = round2(cappedPortion * catMultiplier + overflowPortion * baseMultiplier);
     const effectiveMultiplier = safeAmount > 0 ? round2(pointsEarned / safeAmount) : catMultiplier;
@@ -961,9 +1585,13 @@ export function recommendCard({
       reasons.push(`${effectiveMultiplier}x ${rewardCurrency} valued at ${pointValueCents}¢/pt (${round2(effectiveMultiplier * pointValueCents)}% base return)`);
     }
 
-    if (isTransferableCurrency(card) && card.redemptionMode === 'auto_statement_credit') {
+    if (rotatingCategoryActive) {
+      reasons.push(`${rotatingCategoryActive.quarter} rotating 5% category (${rotatingCategoryActive.label}) — make sure quarter is activated`);
+    }
+
+    if (transferable && card.redemptionMode === 'auto_statement_credit') {
       warnings.push(`Auto-statement-credit is enabled on ${cardName}; turn it off in the issuer portal to unlock higher transfer partner value.`);
-    } else if (isTransferableCurrency(card) && pointValueCents <= 1.0) {
+    } else if (transferable && pointValueCents <= 1.0) {
       warnings.push(`Valuing ${rewardCurrency} at ${pointValueCents}¢/pt leaves transfer-partner upside on the table.`);
     }
 
@@ -993,19 +1621,35 @@ export function recommendCard({
     const totalValueUsd = round2(baseValueUsd + offerCreditUsd);
     const effectivePct = safeAmount > 0 ? round2((totalValueUsd / safeAmount) * 100) : round2(effectiveMultiplier * pointValueCents);
 
-    let welcomeBonusBoostUsd = 0;
+    const cashFloorCpp = Object.hasOwn(CASH_FLOOR_CPP_BY_CURRENCY, rewardCurrency)
+      ? Math.min(pointValueCents, CASH_FLOOR_CPP_BY_CURRENCY[rewardCurrency])
+      : Math.min(pointValueCents, 1.0);
+    const maxTravelCpp = transferable ? Math.max(pointValueCents, resolvePotentialCpp(card)) : pointValueCents;
+    const cashBackValueUsd = round2(round2((pointsEarned * cashFloorCpp) / 100) + offerCreditUsd);
+    const cashBackEffectivePct = safeAmount > 0
+      ? round2((cashBackValueUsd / safeAmount) * 100)
+      : round2(effectiveMultiplier * cashFloorCpp);
+    const travelValueUsd = round2(round2((pointsEarned * maxTravelCpp) / 100) + offerCreditUsd);
+    const travelEffectivePct = safeAmount > 0
+      ? round2((travelValueUsd / safeAmount) * 100)
+      : round2(effectiveMultiplier * maxTravelCpp);
+
+    let welcomeBonusIncrementalUsd = 0;
     const wb = card.welcomeBonus;
-    if (prioritizeWelcomeBonus && wb?.active) {
+    if (wb?.active) {
       const target = toNumber(wb.targetSpend, 0);
       const spent = toNumber(wb.spent, 0);
       const bonusValue = toNumber(wb.bonusValueUsd, 0);
       const remaining = Math.max(0, target - spent);
       if (target > 0 && remaining > 0 && bonusValue > 0) {
         const qualifyingSpend = Math.min(safeAmount, remaining);
-        welcomeBonusBoostUsd = round2((qualifyingSpend / target) * bonusValue);
-        reasons.push(`Advances welcome bonus ($${round2(remaining)} remaining for $${bonusValue} bonus)`);
+        welcomeBonusIncrementalUsd = round2((qualifyingSpend / target) * bonusValue);
+        if (prioritizeWelcomeBonus) {
+          reasons.push(`Advances welcome bonus ($${round2(remaining)} remaining for $${bonusValue} bonus)`);
+        }
       }
     }
+    const welcomeBonusBoostUsd = prioritizeWelcomeBonus ? welcomeBonusIncrementalUsd : 0;
 
     const rankScore = round2(totalValueUsd + welcomeBonusBoostUsd);
 
@@ -1022,10 +1666,18 @@ export function recommendCard({
       offerCreditUsd,
       totalValueUsd,
       effectivePct,
+      cashBackValueUsd,
+      cashBackEffectivePct,
+      travelValueUsd,
+      travelEffectivePct,
+      capStatus,
+      rotatingCategoryActive,
       matchedOffers,
       reasons,
       warnings,
+      ...(welcomeBonusIncrementalUsd > 0 ? { welcomeBonusIncrementalUsd } : {}),
       ...(welcomeBonusBoostUsd > 0 ? { welcomeBonusBoostUsd } : {}),
+      _isTransferable: transferable,
       _rankScore: rankScore,
     };
   });
@@ -1036,13 +1688,16 @@ export function recommendCard({
     return b.effectivePct - a.effectivePct;
   });
 
-  const cleaned = recommendations.map(({ _rankScore, ...rest }) => rest);
+  const bestInternal = recommendations[0] || null;
+  const perspectives = buildPerspectives(recommendations, bestInternal, safeAmount);
+  const cleaned = recommendations.map(({ _rankScore, _isTransferable, ...rest }) => rest);
 
   return {
     inferredCategory,
     amount: safeAmount,
     recommendations: cleaned,
     best: cleaned[0] || null,
+    perspectives,
   };
 }
 
@@ -1055,11 +1710,13 @@ export function auditTransactions({ cards = [], transactions = [], offers = [] }
   const safeOffers = Array.isArray(offers) ? offers : [];
   const cardById = new Map(safeCards.map((c) => [getCardId(c), c]));
 
-  // Sort chronologically so monthly caps and one-time offer budgets accumulate honestly
+  // Sort chronologically so monthly, quarterly, and annual caps plus one-time offers accumulate honestly
   const indexed = safeTxs.map((tx, idx) => ({ tx, idx }));
   indexed.sort((a, b) => String(a.tx?.date || '').localeCompare(String(b.tx?.date || '')));
 
   const spendByMonth = new Map();
+  const spendByQuarter = new Map();
+  const spendByYear = new Map();
   const offerBudgetMap = new Map();
   for (const offer of safeOffers) {
     if (!offer?.id) continue;
@@ -1092,7 +1749,8 @@ export function auditTransactions({ cards = [], transactions = [], offers = [] }
   for (const { tx, idx } of indexed) {
     const amount = Math.max(0, toNumber(tx?.amount, 0));
     const txDate = tx?.date || new Date().toISOString().slice(0, 10);
-    const parsedTime = new Date(txDate).getTime();
+    const refDate = parseUtcDate(txDate, new Date());
+    const parsedTime = refDate.getTime();
     if (!Number.isNaN(parsedTime)) {
       minTime = Math.min(minTime, parsedTime);
       maxTime = Math.max(maxTime, parsedTime);
@@ -1100,12 +1758,24 @@ export function auditTransactions({ cards = [], transactions = [], offers = [] }
 
     const category = tx?.category ? normalizeCategory(tx.category) : inferCategory(tx?.merchant);
     const merchant = tx?.merchant || 'Unknown Merchant';
-    const refDate = Number.isNaN(parsedTime) ? new Date() : new Date(parsedTime);
-    const txMonth = monthKey(txDate);
+    const txMonth = monthKey(txDate, refDate);
+    const txQuarter = quarterKey(txDate, refDate);
+    const txYear = yearKey(txDate, refDate);
+
     let monthSpendMap = spendByMonth.get(txMonth);
     if (!monthSpendMap) {
       monthSpendMap = new Map();
       spendByMonth.set(txMonth, monthSpendMap);
+    }
+    let quarterSpendMap = spendByQuarter.get(txQuarter);
+    if (!quarterSpendMap) {
+      quarterSpendMap = new Map();
+      spendByQuarter.set(txQuarter, quarterSpendMap);
+    }
+    let yearSpendMap = spendByYear.get(txYear);
+    if (!yearSpendMap) {
+      yearSpendMap = new Map();
+      spendByYear.set(txYear, yearSpendMap);
     }
 
     const rec = recommendCard({
@@ -1117,7 +1787,14 @@ export function auditTransactions({ cards = [], transactions = [], offers = [] }
       amount,
       now: refDate,
       _offerBudgetMap: offerBudgetMap,
-      _spendMap: monthSpendMap,
+      _spendMaps: {
+        monthly: monthSpendMap,
+        quarterly: quarterSpendMap,
+        annual: yearSpendMap,
+        monthlyKey: txMonth,
+        quarterlyKey: txQuarter,
+        annualKey: txYear,
+      },
     });
 
     const usedCard = cardById.get(tx?.cardId) || null;
@@ -1143,10 +1820,8 @@ export function auditTransactions({ cards = [], transactions = [], offers = [] }
       const cid = tx?.cardId || '';
       const spendKey = `${cid}::${category}`;
       monthSpendMap.set(spendKey, (monthSpendMap.get(spendKey) || 0) + amount);
-      if (category === 'flights' || category === 'hotels') {
-        const travelKey = `${cid}::travel`;
-        monthSpendMap.set(travelKey, (monthSpendMap.get(travelKey) || 0) + amount);
-      }
+      quarterSpendMap.set(spendKey, (quarterSpendMap.get(spendKey) || 0) + amount);
+      yearSpendMap.set(spendKey, (yearSpendMap.get(spendKey) || 0) + amount);
     }
 
     totalSpentUsd = round2(totalSpentUsd + amount);
@@ -1447,44 +2122,73 @@ export function buildCoachingPlan({
     });
   }
 
-  // 5. Monthly cap utilization (>= 80%)
-  const currentMonth = now.toISOString().slice(0, 7);
-  const spendMap = computeMonthlySpendMap(safeTxs, currentMonth);
+  // 5. Multi-period cap utilization (>= 80%) & 5b. Rotating 5% quarterly activation reminders
+  const spendMaps = computePeriodSpendMaps(safeTxs, now);
   for (const card of safeCards) {
     const cardId = getCardId(card);
-    const caps = card.monthlyCaps && typeof card.monthlyCaps === 'object' ? card.monthlyCaps : {};
-    for (const [cat, rawCap] of Object.entries(caps)) {
-      const cap = toNumber(rawCap, 0);
-      if (cap <= 0) continue;
-      const spent = spendMap.get(`${cardId}::${cat}`) || 0;
-      const ratio = spent / cap;
-      if (ratio < 0.8) continue;
+    const { rotatingQuarter, effectiveMultipliers } = getCardActiveBonusContext(card, now);
+    const headroomList = computeCardCapHeadroom(card, safeTxs, now, spendMaps);
 
-      const { catMultiplier, baseMultiplier } = resolveMultiplier(card, cat);
+    for (const cap of headroomList) {
+      if (cap.pctUsed < 80) continue;
+
+      const sampleCat = cap.categories[0] || 'other';
+      const { catMultiplier, baseMultiplier } = resolveMultiplier(effectiveMultipliers, sampleCat);
       const fallbackRec = recommendCard({
         cards: safeCards.filter((c) => getCardId(c) !== cardId),
         offers: safeOffers,
         transactions: safeTxs,
-        category: cat,
+        category: sampleCat,
         amount: 100,
         now,
       });
       const fallback = fallbackRec.best;
-      const overflowPenaltyUsd = round2((cap * 0.2 * Math.max(0, catMultiplier - baseMultiplier) * toNumber(card.pointValueCents, 1.0)) / 100 * 12);
+      const periodsPerYear = cap.period === 'monthly' ? 12 : cap.period === 'quarterly' ? 4 : 1;
+      const overflowPenaltyUsd = round2(
+        (cap.capAmount * 0.2 * Math.max(0, catMultiplier - baseMultiplier) * toNumber(card.pointValueCents, 1.0)) / 100 * periodsPerYear
+      );
+      const periodLabel = cap.period === 'monthly'
+        ? 'this month'
+        : cap.period === 'quarterly'
+          ? `in ${cap.periodKey}`
+          : `in ${cap.periodKey}`;
+      const suffix = formatCapShortSuffix(cap.period);
 
       items.push({
-        ruleKey: `cap-utilization:${cardId}:${cat}`,
-        severity: ratio >= 1.0 ? 'high' : 'medium',
+        ruleKey: `cap-utilization:${cardId}:${cap.id}`,
+        severity: cap.pctUsed >= 100 ? 'high' : 'medium',
         category: 'caps',
-        title: `${card.name} ${cat.replace('_', ' ')} cap at ${Math.round(ratio * 100)}%`,
-        detail: `You've spent $${round2(spent)} of $${cap}/mo this month. Spend beyond $${cap} drops from ${catMultiplier}x to ${baseMultiplier}x.`,
+        title: `${card.name} ${cap.label} cap at ${cap.pctUsed}%`,
+        detail: `You've spent $${round2(cap.usedUsd)} of $${cap.capAmount.toLocaleString()}${suffix} ${periodLabel}. Spend beyond $${cap.capAmount.toLocaleString()} drops from ${catMultiplier}x to ${baseMultiplier}x.`,
         actionSteps: [
           fallback
-            ? `Switch remaining ${cat.replace('_', ' ')} spend this month to ${fallback.cardName} (${fallback.effectivePct}% return).`
-            : `Switch overflow ${cat.replace('_', ' ')} spend to your highest flat-rate catch-all card.`,
-          `Resume using ${card.name} for ${cat.replace('_', ' ')} on the 1st of next month when the cap resets.`,
+            ? `Switch remaining ${cap.label} spend ${periodLabel} to ${fallback.cardName} (${fallback.effectivePct}% return).`
+            : `Switch overflow ${cap.label} spend to your highest flat-rate catch-all card.`,
+          `Resume using ${card.name} on ${cap.resetLabel} when the cap resets.`,
         ],
         estimatedAnnualImpactUsd: Math.max(overflowPenaltyUsd, 15),
+        cardId,
+      });
+    }
+
+    if (rotatingQuarter) {
+      const rotCap = headroomList.find((h) => h.isRotating);
+      const usedText = rotCap
+        ? `$${round2(rotCap.usedUsd).toLocaleString()} / $${rotCap.capAmount.toLocaleString()} used`
+        : `$${rotatingQuarter.capLimit.toLocaleString()}/qtr limit`;
+      items.push({
+        ruleKey: `rotating-activate:${cardId}:${rotatingQuarter.quarter}`,
+        severity: 'medium',
+        category: 'rotating',
+        title: `Activate ${rotatingQuarter.quarter} ${rotatingQuarter.rate}% on ${card.name}`,
+        detail: `${rotatingQuarter.label} (${usedText}). Activate in the issuer portal before spending so purchases earn ${rotatingQuarter.rate}x instead of 1x.`,
+        actionSteps: [
+          `Open the issuer activation page and confirm ${rotatingQuarter.quarter} is active.`,
+          `Eligible categories: ${rotatingQuarter.label}${rotatingQuarter.excludedMerchants?.length ? ` (excludes ${rotatingQuarter.excludedMerchants.join(', ')})` : ''}.`,
+          `Cap resets on ${nextPeriodResetLabel('quarterly', now)}.`,
+        ],
+        actionUrl: rotatingQuarter.activationUrl,
+        estimatedAnnualImpactUsd: 60,
         cardId,
       });
     }
@@ -1585,6 +2289,12 @@ function inferCategoryFromQuestion(q) {
   if (/\b(grocer(?:y|ies)|supermarket|food shop(?:ping)?)\b/i.test(q)) {
     return 'groceries';
   }
+  if (/\b(home improvement|hardware store|lumber|paint|tools|garden center)\b/i.test(q)) {
+    return 'home_improvement';
+  }
+  if (/\b(department stores?)\b/i.test(q)) {
+    return 'department_stores';
+  }
   if (/\b(flights?|airfare|airlines?|plane tickets?)\b/i.test(q)) {
     return 'flights';
   }
@@ -1682,9 +2392,34 @@ export function answerQuickQuestion({
   const rec = recommendCard({ cards, offers, transactions, merchant, category, amount, prioritizeWelcomeBonus });
   const best = rec.best;
 
+  let altHint = '';
+  if (best && rec.perspectives) {
+    const parts = [];
+    const p = rec.perspectives;
+    if (p.cashBack && p.cashBack.cardId !== best.cardId) {
+      parts.push(`Cash back: ${p.cashBack.cardName} (${p.cashBack.effectivePct}%)`);
+    }
+    if (p.offerHarvest && p.offerHarvest.cardId !== best.cardId) {
+      parts.push(`Offer: ${p.offerHarvest.cardName} (+$${p.offerHarvest.offerCreditUsd.toFixed(2)})`);
+    }
+    if (p.welcomeBonus && p.welcomeBonus.cardId !== best.cardId) {
+      parts.push(`Welcome bonus: ${p.welcomeBonus.cardName} (+$${p.welcomeBonus.welcomeBonusIncrementalUsd.toFixed(2)})`);
+    }
+    if (p.capSafe) {
+      parts.push(`Cap-safe: ${p.capSafe.cardName}`);
+    }
+    if (parts.length > 0) {
+      altHint = ` Alternatives — ${parts.join(' · ')}.`;
+    }
+  }
+  const capNote = best?.capStatus
+    ? ` (${best.capStatus.periodKey} cap: $${round2(best.capStatus.usedUsd)}/$${best.capStatus.capAmount.toLocaleString()})`
+    : '';
+
   const answer = best
-    ? `Use **${best.cardName}**${merchant ? ` at ${merchant}` : ''} for $${amount.toFixed(2)} (${rec.inferredCategory.replace('_', ' ')}): earns **${best.effectivePct}%** (~$${best.totalValueUsd.toFixed(2)} total value${best.offerCreditUsd > 0 ? `, incl. $${best.offerCreditUsd.toFixed(2)} offer/credit` : ''}). ${best.reasons[0] || ''}`
+    ? `Use **${best.cardName}**${merchant ? ` at ${merchant}` : ''} for $${amount.toFixed(2)} (${rec.inferredCategory.replace(/_/g, ' ')}): earns **${best.effectivePct}%** (~$${best.totalValueUsd.toFixed(2)} total value${best.offerCreditUsd > 0 ? `, incl. $${best.offerCreditUsd.toFixed(2)} offer/credit` : ''})${capNote}. ${best.reasons[0] || ''}`
       + (best.warnings.length ? ` Note: ${best.warnings[0]}` : '')
+      + altHint
     : 'Add at least one card to your wallet to get personalized card recommendations.';
 
   return {

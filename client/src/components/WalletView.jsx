@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeftRight,
   ChevronRight,
+  ExternalLink,
   GitMerge,
   Pencil,
   Plus,
@@ -16,6 +17,10 @@ import {
   isUnidentifiedFallbackCard,
   matchCatalogCard,
 } from '../../../src/shared/cardMatcher.js';
+import {
+  computeCardCapHeadroom,
+  getCardActiveBonusContext,
+} from '../../../src/shared/rewardsEngine.js';
 import CardPickerGrid from './CardPickerGrid.jsx';
 import {
   MiniCardArt,
@@ -80,6 +85,7 @@ function cardToForm(card) {
 export default function WalletView({
   cards,
   offers,
+  transactions = [],
   categories,
   catalog,
   autoOpenCustomCard = false,
@@ -470,8 +476,16 @@ export default function WalletView({
                   : 0;
               const selectId = `redeem-${card.id}`;
 
-              const multEntries = Object.entries(card.multipliers || {});
-              const baseRate = Number(card.multipliers?.other ?? 1);
+              const bonusCtx = getCardActiveBonusContext(card);
+              const capHeadroom = computeCardCapHeadroom(card, transactions)
+                .sort((a, b) => {
+                  if (a.isRotating !== b.isRotating) return a.isRotating ? -1 : 1;
+                  return b.pctUsed - a.pctUsed;
+                })
+                .slice(0, 2);
+              const activeMults = bonusCtx.effectiveMultipliers || card.multipliers || {};
+              const multEntries = Object.entries(activeMults);
+              const baseRate = Number(activeMults.other ?? 1);
               const bonusEntries = multEntries
                 .filter(([cat, mult]) => cat !== 'other' && Number(mult) > baseRate)
                 .sort((a, b) => Number(b[1]) - Number(a[1]))
@@ -592,6 +606,58 @@ export default function WalletView({
                       <span className="mult-pill">{baseRate}x everywhere</span>
                     )}
                   </div>
+
+                  {bonusCtx.rotatingQuarter && (
+                    <div className="row-between small" style={{ gap: 8 }}>
+                      <span className="secondary" style={{ minWidth: 0 }}>
+                        <strong>{bonusCtx.rotatingQuarter.quarter} 5% rotating:</strong>{' '}
+                        {bonusCtx.rotatingQuarter.label}
+                      </span>
+                      {bonusCtx.rotatingQuarter.activationUrl && (
+                        <a
+                          href={bonusCtx.rotatingQuarter.activationUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-link small"
+                          style={{ flexShrink: 0 }}
+                        >
+                          Activate
+                          <ExternalLink size={12} aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+
+                  {capHeadroom.length > 0 && (
+                    <div className="stack-sm" style={{ gap: 8 }}>
+                      {capHeadroom.map((cap) => {
+                        const pctClamped = Math.min(100, Math.max(0, cap.pctUsed));
+                        const shortLabel = cap.isRotating
+                          ? `${cap.periodKey} rotating cap`
+                          : cap.period === 'annual'
+                            ? `${cap.periodKey} annual ${cap.label} cap`
+                            : cap.period === 'quarterly'
+                              ? `${cap.periodKey} quarterly ${cap.label} cap`
+                              : `Monthly ${cap.label} cap`;
+                        return (
+                          <div key={cap.id}>
+                            <div className="row-between small">
+                              <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>
+                                {shortLabel}
+                              </span>
+                              <span className={`num ${cap.pctUsed >= 100 ? 'danger' : cap.pctUsed >= 80 ? 'warn' : ''}`} style={{ fontWeight: 500 }}>
+                                {formatCurrency(cap.usedUsd, { decimals: 0 })} /{' '}
+                                {formatCurrency(cap.capAmount, { decimals: 0 })} ({cap.pctUsed}%)
+                              </span>
+                            </div>
+                            <div className="progress-track">
+                              <div className="progress-fill" style={{ width: `${pctClamped}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   <div className="card-stats-grid">
                     <div>

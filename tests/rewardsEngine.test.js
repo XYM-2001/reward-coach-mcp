@@ -3,14 +3,18 @@ import assert from 'node:assert/strict';
 import {
   CARD_CATALOG,
   CATEGORIES,
+  ROTATING_CALENDARS,
   SAMPLE_PREVIEW_DATA,
   answerQuickQuestion,
   auditTransactions,
   buildCoachingPlan,
+  computeCardCapHeadroom,
+  getCardActiveBonusContext,
   inferCategory,
   parseBankCsv,
   parseBankOffersText,
   parseSmartTransactions,
+  quarterKey,
   recommendCard,
 } from '../src/shared/rewardsEngine.js';
 
@@ -127,6 +131,10 @@ describe('inferCategory', () => {
     assert.equal(inferCategory('Netflix.com'), 'streaming');
     assert.equal(inferCategory('CVS/Pharmacy #11'), 'drugstores');
     assert.equal(inferCategory('Bilt Rent Payment'), 'rent');
+    assert.equal(inferCategory('The Home Depot #0412'), 'home_improvement');
+    assert.equal(inferCategory("Lowe's Home Improvement"), 'home_improvement');
+    assert.equal(inferCategory("Macy's Herald Square"), 'department_stores');
+    assert.equal(inferCategory('Nordstrom #001'), 'department_stores');
     assert.equal(inferCategory('Completely Unknown Local Shop'), 'other');
   });
 });
@@ -234,21 +242,37 @@ describe('recommendCard', () => {
   });
 
   it('blends and falls back to base rate when monthly cap is partially or fully reached', () => {
+    const customCash = {
+      id: 'card-ccc',
+      catalogId: 'citi-custom-cash',
+      name: 'Citi Custom Cash',
+      issuer: 'Citi',
+      network: 'Mastercard',
+      annualFee: 0,
+      rewardCurrency: 'Citi ThankYou Points',
+      pointValueCents: 1.0,
+      pointsBalance: 0,
+      redemptionMode: 'manual_cashback',
+      multipliers: { groceries: 5, other: 1 },
+      monthlyCaps: { groceries: 500 },
+      transferPartners: [],
+    };
     const transactions = [
-      { id: 't1', cardId: 'card-bcp', merchant: 'Safeway', category: 'groceries', amount: 460, date: '2026-12-05' },
+      { id: 't1', cardId: 'card-ccc', merchant: 'Safeway', category: 'groceries', amount: 460, date: '2026-12-05' },
     ];
     const partial = recommendCard({
-      cards: [BASE_CARDS.find((c) => c.id === 'card-bcp'), BASE_CARDS.find((c) => c.id === 'card-dc')],
+      cards: [customCash, BASE_CARDS.find((c) => c.id === 'card-dc')],
       transactions,
       merchant: 'Safeway',
       amount: 100,
       now: fixedNow,
     });
-    const bcpRec = partial.recommendations.find((r) => r.cardId === 'card-bcp');
-    // $40 at 6% ($2.40) + $60 at 1% ($0.60) = $3.00
-    assert.equal(bcpRec.baseValueUsd, 3.0);
-    assert.equal(bcpRec.multiplier, 3.0);
-    assert.ok(bcpRec.warnings.length > 0);
+    const cccRec = partial.recommendations.find((r) => r.cardId === 'card-ccc');
+    // $40 at 5% ($2.00) + $60 at 1% ($0.60) = $2.60
+    assert.equal(cccRec.baseValueUsd, 2.6);
+    assert.equal(cccRec.multiplier, 2.6);
+    assert.equal(cccRec.capStatus.period, 'monthly');
+    assert.ok(cccRec.warnings.length > 0);
   });
 
   it('boosts cards with active welcome bonuses when requested', () => {
@@ -351,12 +375,12 @@ describe('buildCoachingPlan', () => {
         ...BASE_CARDS[1], // Amex Gold
         welcomeBonus: { active: true, targetSpend: 6000, spent: 4000, bonusValueUsd: 1200, deadline: '2027-01-05' },
       },
-      BASE_CARDS[2], // BCP ($500/mo groceries cap, $95 fee)
+      BASE_CARDS[2], // BCP ($6,000/yr groceries cap, $95 fee; legacy { groceries: 500 } auto-upgrades)
       BASE_CARDS[3], // Double Cash (non-transferable cash back)
     ];
 
     const txs = [
-      { id: '1', cardId: 'card-bcp', merchant: 'Kroger', category: 'groceries', amount: 420, date: '2026-12-03' },
+      { id: '1', cardId: 'card-bcp', merchant: 'Kroger', category: 'groceries', amount: 4900, date: '2026-12-03' },
       { id: '2', cardId: 'card-dc', merchant: 'Sweetgreen', category: 'dining', amount: 30, date: '2026-12-05' },
       { id: '3', cardId: 'card-dc', merchant: 'Sweetgreen', category: 'dining', amount: 30, date: '2026-12-09' },
     ];
@@ -621,23 +645,38 @@ describe('E2E regression checks', () => {
   });
 
   it('tracks monthly caps incrementally per month and resets caps across month boundaries', () => {
+    const customCash = {
+      id: 'card-ccc',
+      catalogId: 'citi-custom-cash',
+      name: 'Citi Custom Cash',
+      issuer: 'Citi',
+      network: 'Mastercard',
+      annualFee: 0,
+      rewardCurrency: 'Citi ThankYou Points',
+      pointValueCents: 1.0,
+      pointsBalance: 0,
+      redemptionMode: 'manual_cashback',
+      multipliers: { groceries: 5, other: 1 },
+      monthlyCaps: { groceries: 500 },
+      transferPartners: [],
+    };
     const txs = [
-      { id: 'jan-1', cardId: 'card-bcp', merchant: 'Whole Foods', category: 'groceries', amount: 400, date: '2026-01-05' },
-      { id: 'jan-2', cardId: 'card-bcp', merchant: 'Whole Foods', category: 'groceries', amount: 200, date: '2026-01-20' },
-      { id: 'feb-1', cardId: 'card-bcp', merchant: 'Whole Foods', category: 'groceries', amount: 300, date: '2026-02-05' },
+      { id: 'jan-1', cardId: 'card-ccc', merchant: 'Whole Foods', category: 'groceries', amount: 400, date: '2026-01-05' },
+      { id: 'jan-2', cardId: 'card-ccc', merchant: 'Whole Foods', category: 'groceries', amount: 200, date: '2026-01-20' },
+      { id: 'feb-1', cardId: 'card-ccc', merchant: 'Whole Foods', category: 'groceries', amount: 300, date: '2026-02-05' },
     ];
-    const audit = auditTransactions({ cards: BASE_CARDS, transactions: txs, offers: [] });
+    const audit = auditTransactions({ cards: [customCash], transactions: txs, offers: [] });
     const jan1 = audit.auditedTransactions.find((t) => t.id === 'jan-1');
     const jan2 = audit.auditedTransactions.find((t) => t.id === 'jan-2');
     const feb1 = audit.auditedTransactions.find((t) => t.id === 'feb-1');
 
-    // Amex BCP earns 6x on groceries up to $500/mo, then 1x base
-    assert.equal(jan1.actualMultiplier, 6);
-    assert.equal(jan1.earnedValueUsd, 24);
-    assert.equal(jan2.actualMultiplier, 3.5); // $100 @ 6x + $100 @ 1x = 700 pts / $200
-    assert.equal(jan2.earnedValueUsd, 7);
-    assert.equal(feb1.actualMultiplier, 6); // Cap resets in February
-    assert.equal(feb1.earnedValueUsd, 18);
+    // Citi Custom Cash earns 5x on groceries up to $500/mo, then 1x base
+    assert.equal(jan1.actualMultiplier, 5);
+    assert.equal(jan1.earnedValueUsd, 20);
+    assert.equal(jan2.actualMultiplier, 3); // $100 @ 5x + $100 @ 1x = 600 pts / $200
+    assert.equal(jan2.earnedValueUsd, 6);
+    assert.equal(feb1.actualMultiplier, 5); // Cap resets in February
+    assert.equal(feb1.earnedValueUsd, 15);
   });
 
   it('produces identical coaching plan when reusing precomputedAudit', () => {
@@ -807,5 +846,218 @@ describe('E2E regression checks', () => {
     assert.equal(parsed.rows.length, 1);
     assert.equal(parsed.rows[0].amount, 84.12);
     assert.equal(parsed.rows[0].date, '2026-12-28');
+  });
+});
+
+describe('2027 rotating calendars, multi-period combined caps, and perspectives', () => {
+  const legacyDiscover = {
+    id: 'card-disc',
+    catalogId: 'discover-it-cash-back',
+    name: 'Discover it Cash Back',
+    issuer: 'Discover',
+    network: 'Discover',
+    annualFee: 0,
+    rewardCurrency: 'Cash Back',
+    pointValueCents: 1.0,
+    pointsBalance: 0,
+    redemptionMode: 'manual_cashback',
+    // Legacy Firestore shape
+    multipliers: { groceries: 5, gas: 5, other: 1 },
+    monthlyCaps: { groceries: 500, gas: 500 },
+    transferPartners: [],
+  };
+
+  const legacyFlex = {
+    id: 'card-cff',
+    catalogId: 'chase-freedom-flex',
+    name: 'Chase Freedom Flex',
+    issuer: 'Chase',
+    network: 'Mastercard',
+    annualFee: 0,
+    rewardCurrency: 'Chase Ultimate Rewards',
+    pointValueCents: 1.5,
+    pointsBalance: 0,
+    redemptionMode: 'manual_cashback',
+    multipliers: { dining: 3, drugstores: 3, groceries: 5, other: 1 },
+    monthlyCaps: { groceries: 500 },
+    transferPartners: [],
+  };
+
+  it('tracks Discover it 2027-Q1 $1,500 combined quarterly cap, excludes Walmart/Target, and resets in Q2', () => {
+    assert.equal(quarterKey('2027-01-15'), '2027-Q1');
+    assert.ok(ROTATING_CALENDARS['discover-it-cash-back'].quarters['2027-Q1']);
+
+    const q1Now = new Date('2027-01-20T12:00:00Z');
+    const bonusCtx = getCardActiveBonusContext(legacyDiscover, q1Now);
+    assert.equal(bonusCtx.rotatingQuarter.quarter, '2027-Q1');
+    assert.equal(bonusCtx.effectiveMultipliers.home_improvement, 5);
+    assert.equal(bonusCtx.effectiveMultipliers.department_stores, 5);
+    assert.equal(bonusCtx.effectiveMultipliers.groceries, 5);
+    assert.equal(bonusCtx.effectiveMultipliers.gas, undefined);
+
+    const txs = [
+      { id: 'd1', cardId: 'card-disc', merchant: 'Home Depot', category: 'home_improvement', amount: 700, date: '2027-01-05' },
+      { id: 'd2', cardId: 'card-disc', merchant: "Macy's", category: 'department_stores', amount: 600, date: '2027-01-10' },
+      { id: 'd3', cardId: 'card-disc', merchant: 'Whole Foods', category: 'groceries', amount: 300, date: '2027-01-18' },
+      { id: 'd4', cardId: 'card-disc', merchant: 'Whole Foods', category: 'groceries', amount: 200, date: '2027-04-03' },
+    ];
+    const audit = auditTransactions({ cards: [legacyDiscover], transactions: txs, offers: [] });
+    const d1 = audit.auditedTransactions.find((t) => t.id === 'd1');
+    const d2 = audit.auditedTransactions.find((t) => t.id === 'd2');
+    const d3 = audit.auditedTransactions.find((t) => t.id === 'd3');
+    const d4 = audit.auditedTransactions.find((t) => t.id === 'd4');
+
+    assert.equal(d1.actualMultiplier, 5);
+    assert.equal(d2.actualMultiplier, 5);
+    // $200 remaining under $1,500 combined Q1 cap @ 5% ($10) + $100 @ 1% ($1) = $11 (3.67x)
+    assert.equal(d3.earnedValueUsd, 11);
+    assert.equal(d3.actualMultiplier, 3.67);
+    // Q2 resets the combined quarterly cap back to $0 used
+    assert.equal(d4.actualMultiplier, 5);
+    assert.equal(d4.earnedValueUsd, 10);
+
+    // Walmart explicit grocery exclusion warns and earns 1x
+    const walmart = recommendCard({
+      cards: [legacyDiscover],
+      merchant: 'Walmart',
+      category: 'groceries',
+      amount: 100,
+      now: q1Now,
+    });
+    assert.equal(walmart.best.multiplier, 1);
+    assert.equal(walmart.best.rotatingCategoryActive, null);
+    assert.ok(walmart.best.warnings.some((w) => /excluded/i.test(w)));
+
+    // Headroom API reports combined $1,600 used across Q1
+    const headroom = computeCardCapHeadroom(legacyDiscover, txs, q1Now);
+    assert.equal(headroom.length, 1);
+    assert.equal(headroom[0].usedUsd, 1600);
+    assert.equal(headroom[0].remainingUsd, 0);
+    assert.equal(headroom[0].capAmount, 1500);
+  });
+
+  it('auto-rotates Chase Freedom Flex between 2027-Q1 and 2027-Q2 while keeping 3x dining uncapped', () => {
+    const q1Now = new Date('2027-02-01T12:00:00Z');
+    const q2Now = new Date('2027-04-10T12:00:00Z');
+
+    const q1Rec = recommendCard({ cards: [legacyFlex], merchant: 'Netflix', amount: 20, now: q1Now });
+    assert.equal(q1Rec.best.multiplier, 5);
+    assert.equal(q1Rec.best.rotatingCategoryActive.quarter, '2027-Q1');
+
+    const q2Gas = recommendCard({ cards: [legacyFlex], merchant: 'Shell Gas', amount: 50, now: q2Now });
+    assert.equal(q2Gas.best.multiplier, 5);
+    assert.equal(q2Gas.best.rotatingCategoryActive.quarter, '2027-Q2');
+
+    const q2Transit = recommendCard({ cards: [legacyFlex], merchant: 'Uber Trip', amount: 30, now: q2Now });
+    assert.equal(q2Transit.best.multiplier, 5);
+
+    const diningAfterCap = recommendCard({
+      cards: [legacyFlex],
+      transactions: [{ id: 'x1', cardId: 'card-cff', merchant: 'Whole Foods', category: 'groceries', amount: 1800, date: '2027-01-10' }],
+      merchant: 'Chipotle',
+      amount: 100,
+      now: q1Now,
+    });
+    assert.equal(diningAfterCap.best.multiplier, 3);
+    assert.equal(diningAfterCap.best.capStatus, null);
+  });
+
+  it('tracks Amex BCP $6,000/yr annual cap, auto-upgrades legacy {groceries:500}, and honors custom overrides', () => {
+    const bcpLegacy = BASE_CARDS.find((c) => c.id === 'card-bcp');
+    const txs = [
+      { id: 'm1', cardId: 'card-bcp', merchant: 'Safeway', category: 'groceries', amount: 1200, date: '2027-01-10' },
+      { id: 'm2', cardId: 'card-bcp', merchant: 'Safeway', category: 'groceries', amount: 4700, date: '2027-06-15' },
+      { id: 'm3', cardId: 'card-bcp', merchant: 'Safeway', category: 'groceries', amount: 200, date: '2027-11-20' },
+      { id: 'ny', cardId: 'card-bcp', merchant: 'Safeway', category: 'groceries', amount: 300, date: '2028-01-05' },
+    ];
+    const audit = auditTransactions({ cards: [bcpLegacy], transactions: txs, offers: [] });
+    const m1 = audit.auditedTransactions.find((t) => t.id === 'm1');
+    const m3 = audit.auditedTransactions.find((t) => t.id === 'm3');
+    const ny = audit.auditedTransactions.find((t) => t.id === 'ny');
+
+    // Does NOT cap at $500/mo!
+    assert.equal(m1.actualMultiplier, 6);
+    assert.equal(m1.earnedValueUsd, 72);
+    // $100 left under $6,000/yr @ 6% ($6) + $100 @ 1% ($1) = $7 (3.5x)
+    assert.equal(m3.actualMultiplier, 3.5);
+    assert.equal(m3.earnedValueUsd, 7);
+    // Resets Jan 1 next year
+    assert.equal(ny.actualMultiplier, 6);
+    assert.equal(ny.earnedValueUsd, 18);
+
+    // Custom user-edited monthlyCaps differing from legacy default MUST remain honored
+    const customBcp = { ...bcpLegacy, monthlyCaps: { groceries: 300 } };
+    const customCtx = getCardActiveBonusContext(customBcp, new Date('2027-01-20T12:00:00Z'));
+    assert.equal(customCtx.capRules.length, 1);
+    assert.equal(customCtx.capRules[0].period, 'monthly');
+    assert.equal(customCtx.capRules[0].limit, 300);
+  });
+
+  it('returns multi-perspective recommendations and emits rotating 5% activation coaching items', () => {
+    const q1Now = new Date('2027-01-15T12:00:00Z');
+    const goldCard = { ...BASE_CARDS.find((c) => c.id === 'card-gold') };
+    const dcWithSub = {
+      ...BASE_CARDS.find((c) => c.id === 'card-dc'),
+      welcomeBonus: { active: true, targetSpend: 1000, spent: 200, bonusValueUsd: 250, deadline: '2027-03-01' },
+    };
+    const cspWithOffer = { ...BASE_CARDS.find((c) => c.id === 'card-csp') };
+    const offers = [
+      {
+        id: 'off-dining',
+        cardId: 'card-csp',
+        kind: 'merchant_offer',
+        title: 'Dining $5 back on $40+',
+        merchant: 'Sweetgreen',
+        category: 'dining',
+        rewardType: 'flat_credit',
+        rewardAmount: 5,
+        minSpend: 40,
+        maxReward: 5,
+        usedAmount: 0,
+        expiresAt: '2027-02-28',
+        status: 'active',
+      },
+    ];
+    // Gold wins total travel value at $100? Wait: CSP gets $6 base + $5 offer = $11; Gold gets 4x*2¢ = $8.
+    // Let's make Gold near its cap or check all 5 perspective slots!
+    const res = recommendCard({
+      cards: [goldCard, legacyDiscover, dcWithSub, cspWithOffer],
+      offers,
+      transactions: [
+        { id: 'c1', cardId: 'card-disc', merchant: 'Home Depot', category: 'home_improvement', amount: 1200, date: '2027-01-05' },
+      ],
+      merchant: 'Sweetgreen',
+      amount: 100,
+      now: q1Now,
+    });
+    assert.equal(res.best.cardId, 'card-csp');
+    assert.equal(res.perspectives.offerHarvest.cardId, 'card-csp');
+    assert.equal(res.perspectives.welcomeBonus.cardId, 'card-dc');
+    assert.ok(res.perspectives.maxValue);
+    assert.ok(res.perspectives.cashBack);
+
+    // Trigger capSafe perspective when Discover it is >=70% of Q1 rotating cap on groceries
+    const capRes = recommendCard({
+      cards: [legacyDiscover, dcWithSub],
+      transactions: [
+        { id: 'cap1', cardId: 'card-disc', merchant: 'Home Depot', category: 'home_improvement', amount: 1200, date: '2027-01-05' },
+      ],
+      merchant: 'Whole Foods',
+      amount: 100,
+      now: q1Now,
+    });
+    assert.equal(capRes.best.cardId, 'card-disc');
+    assert.equal(capRes.best.capStatus.pctUsed, 80);
+    assert.equal(capRes.perspectives.capSafe.cardId, 'card-dc');
+
+    // Coaching plan emits rotating activation item for Discover it and Freedom Flex
+    const plan = buildCoachingPlan({ cards: [legacyDiscover, legacyFlex], transactions: [], offers: [], now: q1Now });
+    const discAct = plan.find((p) => p.category === 'rotating' && p.cardId === 'card-disc');
+    const cffAct = plan.find((p) => p.category === 'rotating' && p.cardId === 'card-cff');
+    assert.ok(discAct);
+    assert.ok(cffAct);
+    assert.match(discAct.title, /2027-Q1/);
+    assert.match(discAct.actionUrl, /discover\.com/);
+    assert.match(cffAct.actionUrl, /chase\.com/);
   });
 });

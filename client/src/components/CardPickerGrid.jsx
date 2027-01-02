@@ -41,6 +41,8 @@ function getTopBonusText(card, categories) {
       const short = categoryLabel(cat, categories)
         .replace('Transit & Rideshare', 'Transit')
         .replace('Online Shopping', 'Online')
+        .replace('Home Improvement', 'Home Imp.')
+        .replace('Department Stores', 'Dept. Stores')
         .replace('Gas & EV', 'Gas');
       return `${mult}x ${short}`;
     })

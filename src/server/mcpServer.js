@@ -6,6 +6,8 @@ import { adminDb } from './firebaseAdmin.js';
 import {
   auditTransactions,
   buildCoachingPlan,
+  computeCardCapHeadroom,
+  getCardActiveBonusContext,
   inferCategory,
   recommendCard,
 } from '../shared/rewardsEngine.js';
@@ -83,10 +85,10 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
 
   server.tool(
     'recommend_card',
-    'Recommend the highest-value credit card in the user wallet for a purchase, accounting for category multipliers, CPP valuations, monthly caps, active offers/credits, and optional welcome bonus priority.',
+    'Recommend the highest-value credit card in the user wallet for a purchase, accounting for category multipliers, CPP valuations, multi-period combined caps (monthly/quarterly/annual), rotating 5% categories and merchant exclusions (e.g. Walmart/Target), active offers/credits, optional welcome bonus priority, and multi-perspective trade-offs (perspectives: maxValue, cashBack, offerHarvest, welcomeBonus, capSafe).',
     {
-      merchant: z.string().optional().describe('Merchant name, e.g. "Trader Joe\'s" or "Delta Air Lines"'),
-      category: z.string().optional().describe('Optional canonical category override (dining, groceries, travel, flights, hotels, gas, transit, streaming, online_shopping, drugstores, rent, other)'),
+      merchant: z.string().optional().describe('Merchant name, e.g. "Trader Joe\'s", "Home Depot", or "Delta Air Lines"'),
+      category: z.string().optional().describe('Optional canonical category override (dining, groceries, travel, flights, hotels, gas, transit, streaming, online_shopping, home_improvement, department_stores, drugstores, rent, other)'),
       amount: z.number().positive().optional().default(50).describe('Purchase amount in USD'),
       prioritizeWelcomeBonus: z.boolean().optional().default(false).describe('Boost cards with active remaining welcome bonus spend'),
     },
@@ -112,31 +114,40 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
 
   server.tool(
     'get_wallet_summary',
-    'Return the user credit card wallet summary including multipliers, points balances, redemption modes, annual fees, and welcome bonus status.',
+    'Return the user credit card wallet summary including stored and effective multipliers, active rotating 5% quarterly calendars, cap rules and live cap headroom, points balances, redemption modes, annual fees, and welcome bonus status.',
     {},
     async () => {
-      const { cards, offers } = await loadOwnerData(ownerId, db, {
+      const { cards, transactions, offers } = await loadOwnerData(ownerId, db, {
         cards: true,
-        transactions: false,
+        transactions: true,
         offers: true,
         actions: false,
       });
-      const summary = cards.map((c) => ({
-        id: c.id,
-        name: c.name,
-        issuer: c.issuer,
-        network: c.network,
-        last4: c.last4 || '',
-        annualFee: c.annualFee || 0,
-        rewardCurrency: c.rewardCurrency,
-        pointValueCents: c.pointValueCents,
-        pointsBalance: c.pointsBalance || 0,
-        redemptionMode: c.redemptionMode || '',
-        multipliers: c.multipliers || {},
-        monthlyCaps: c.monthlyCaps || {},
-        transferPartners: c.transferPartners || [],
-        welcomeBonus: c.welcomeBonus || null,
-      }));
+      const now = new Date();
+      const summary = cards.map((c) => {
+        const bonusCtx = getCardActiveBonusContext(c, now);
+        const capHeadroom = computeCardCapHeadroom(c, transactions, now);
+        return {
+          id: c.id,
+          name: c.name,
+          issuer: c.issuer,
+          network: c.network,
+          last4: c.last4 || '',
+          annualFee: c.annualFee || 0,
+          rewardCurrency: c.rewardCurrency,
+          pointValueCents: c.pointValueCents,
+          pointsBalance: c.pointsBalance || 0,
+          redemptionMode: c.redemptionMode || '',
+          multipliers: c.multipliers || {},
+          effectiveMultipliers: bonusCtx.effectiveMultipliers,
+          monthlyCaps: c.monthlyCaps || {},
+          capRules: bonusCtx.capRules,
+          capHeadroom,
+          rotatingQuarter: bonusCtx.rotatingQuarter,
+          transferPartners: c.transferPartners || [],
+          welcomeBonus: c.welcomeBonus || null,
+        };
+      });
       return jsonContent({
         cardCount: summary.length,
         activeOffersCount: offers.filter((o) => !o.status || o.status === 'active').length,
@@ -147,7 +158,7 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
 
   server.tool(
     'get_coaching_plan',
-    'Return prioritized credit card coaching recommendations (auto-statement-credit warnings, ecosystem pooling synergies, recurring subscription switches, habit leaks, expiring offers/credits, welcome bonus pacing, monthly cap alerts, annual fee ROI).',
+    'Return prioritized credit card coaching recommendations (auto-statement-credit warnings, ecosystem pooling synergies, recurring subscription switches, habit leaks, expiring offers/credits, welcome bonus pacing, multi-period cap alerts, rotating 5% activation reminders, and annual fee ROI).',
     {
       includeCompleted: z.boolean().optional().default(false).describe('Include rules already marked completed/dismissed'),
     },
@@ -179,7 +190,7 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
 
   server.tool(
     'get_personal_intelligence_brief',
-    'Return a holistic personal rewards & spending intelligence brief for the user: consuming style persona, monthly trends, ticket-size distribution, weekday/weekend rhythm, category performance, recurring subscriptions, card utilization & net ROI, ecosystem pooling synergies, points-redemption playbook, top habit leaks, and top 3 spend-matched next-card opportunities. Supports privacyMode ("balanced" default or "strict" which anonymizes merchant names and rounds dollar totals).',
+    'Return a holistic personal rewards & spending intelligence brief for the user: consuming style persona, monthly trends, ticket-size distribution, weekday/weekend rhythm, category performance, recurring subscriptions, cap headroom, active rotating 5% calendars, card utilization & net ROI, ecosystem pooling synergies, points-redemption playbook, top habit leaks, and top 3 spend-matched next-card opportunities. Supports privacyMode ("balanced" default or "strict" which anonymizes merchant names and rounds dollar totals).',
     {
       daysBack: z.number().int().positive().max(730).optional().describe('Optional lookback window in days'),
       privacyMode: z.enum(['balanced', 'strict']).optional().default('balanced').describe('"balanced" gives full merchant/dollar coaching signals; "strict" masks merchant names, omits individual rows, and rounds dollar amounts.'),

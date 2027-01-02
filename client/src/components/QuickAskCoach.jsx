@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ExternalLink,
   Landmark,
   RefreshCw,
   Send,
@@ -595,14 +596,34 @@ export default function QuickAskCoach({
                 )}
               </div>
 
-              {best.matchedOffers && best.matchedOffers.length > 0 && (
+              {(best.rotatingCategoryActive || best.capStatus || (best.matchedOffers && best.matchedOffers.length > 0)) && (
                 <div className="row" style={{ gap: 6 }}>
-                  {best.matchedOffers.map((off, idx) => (
-                    <span key={`${off.id || off.title || idx}`} className="badge badge-positive">
-                      <Tag size={11} aria-hidden="true" />
-                      {off.title || off}
+                  {best.rotatingCategoryActive && (
+                    <span className="badge badge-brand">
+                      {best.rotatingCategoryActive.quarter} 5% rotating
                     </span>
-                  ))}
+                  )}
+                  {best.capStatus && (
+                    <span
+                      className={`badge num ${
+                        best.capStatus.pctUsed >= 100
+                          ? 'badge-danger'
+                          : best.capStatus.pctUsed >= 80 || best.capStatus.willOverflow
+                            ? 'badge-warn'
+                            : 'badge-neutral'
+                      }`}
+                    >
+                      {best.capStatus.periodKey} cap: {formatCurrency(best.capStatus.usedUsd, { decimals: 0 })} /{' '}
+                      {formatCurrency(best.capStatus.capAmount, { decimals: 0 })}
+                    </span>
+                  )}
+                  {best.matchedOffers &&
+                    best.matchedOffers.map((off, idx) => (
+                      <span key={`${off.id || off.title || idx}`} className="badge badge-positive">
+                        <Tag size={11} aria-hidden="true" />
+                        {off.title || off}
+                      </span>
+                    ))}
                 </div>
               )}
 
@@ -633,6 +654,81 @@ export default function QuickAskCoach({
                   ))}
                 </div>
               )}
+
+              {(() => {
+                const p = recommendationResult?.perspectives;
+                if (!p) return null;
+                const altPerspectives = [];
+                if (p.cashBack && p.cashBack.cardId !== best.cardId) {
+                  altPerspectives.push({
+                    key: 'cashBack',
+                    label: 'Best cash back',
+                    cardName: p.cashBack.cardName,
+                    detail: `${formatCurrency(p.cashBack.valueUsd)} · ${formatPct(p.cashBack.effectivePct)}`,
+                  });
+                }
+                if (
+                  p.maxValue &&
+                  p.maxValue.cardId !== best.cardId &&
+                  p.maxValue.valueUsd > best.totalValueUsd + 0.01
+                ) {
+                  altPerspectives.push({
+                    key: 'maxValue',
+                    label: 'Max travel value',
+                    cardName: p.maxValue.cardName,
+                    detail: `${formatCurrency(p.maxValue.valueUsd)} · ${formatPct(p.maxValue.effectivePct)}`,
+                  });
+                }
+                if (p.offerHarvest && p.offerHarvest.cardId !== best.cardId) {
+                  altPerspectives.push({
+                    key: 'offerHarvest',
+                    label: 'Active offer',
+                    cardName: p.offerHarvest.cardName,
+                    detail: `+${formatCurrency(p.offerHarvest.offerCreditUsd)} offer`,
+                  });
+                }
+                if (p.welcomeBonus && p.welcomeBonus.cardId !== best.cardId) {
+                  altPerspectives.push({
+                    key: 'welcomeBonus',
+                    label: 'Welcome bonus',
+                    cardName: p.welcomeBonus.cardName,
+                    detail: `+${formatCurrency(p.welcomeBonus.welcomeBonusIncrementalUsd)} toward bonus`,
+                  });
+                }
+                if (p.capSafe) {
+                  altPerspectives.push({
+                    key: 'capSafe',
+                    label: 'Cap-safe backup',
+                    cardName: p.capSafe.cardName,
+                    detail: p.capSafe.reason,
+                  });
+                }
+                if (altPerspectives.length === 0) return null;
+                return (
+                  <div style={{ marginTop: 4 }}>
+                    <div className="runner-heading" style={{ marginBottom: 4 }}>
+                      <span>Other perspectives</span>
+                    </div>
+                    <div className="hairline-list">
+                      {altPerspectives.map((item) => (
+                        <div key={item.key} className="hairline-row" style={{ padding: '7px 0' }}>
+                          <div style={{ minWidth: 0 }}>
+                            <span className="small muted" style={{ fontWeight: 500 }}>
+                              {item.label}:{' '}
+                            </span>
+                            <span className="small" style={{ fontWeight: 600 }}>
+                              {item.cardName}
+                            </span>
+                          </div>
+                          <span className="small secondary num" style={{ whiteSpace: 'nowrap' }}>
+                            {item.detail}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div>
                 <button
@@ -773,6 +869,17 @@ export default function QuickAskCoach({
                             >
                               Review card
                             </button>
+                          )}
+                          {item.category === 'rotating' && item.actionUrl && (
+                            <a
+                              href={item.actionUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn-link small"
+                            >
+                              Activate 5%
+                              <ExternalLink size={12} aria-hidden="true" />
+                            </a>
                           )}
                         </div>
                         <div className="row" style={{ gap: 4 }}>

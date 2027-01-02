@@ -216,6 +216,8 @@ function mapPlaidCategory(tx, merchant) {
   if (pfcPrimary === 'TRANSPORTATION') return 'transit';
   if (pfcPrimary === 'RENT_AND_UTILITIES' && pfcDetailed.includes('RENT')) return 'rent';
   if (pfcPrimary === 'ENTERTAINMENT' && /stream|music|tv|movie/.test(pfcDetailed.toLowerCase())) return 'streaming';
+  if (pfcDetailed.includes('HARDWARE') || pfcDetailed.includes('HOME_IMPROVEMENT')) return 'home_improvement';
+  if (pfcDetailed.includes('DEPARTMENT_STORE')) return 'department_stores';
   const inferred = inferCategory(merchant);
   if (inferred !== 'other') return inferred;
   if (pfcPrimary === 'GENERAL_MERCHANDISE') return 'online_shopping';
@@ -247,6 +249,7 @@ export async function createPlaidLinkToken({
     payload.access_token = String(accessToken).trim();
   } else {
     payload.products = ['transactions'];
+    payload.transactions = { days_requested: 365 };
     payload.account_filters = {
       credit: { account_subtypes: ['all'] },
     };
@@ -330,7 +333,7 @@ export async function syncPlaidTransactions({ clientId, secret, env = 'productio
   let currentCursor = cursor ? String(cursor) : undefined;
   let hasMore = true;
   let pages = 0;
-  const maxPages = 10;
+  const maxPages = 15;
   const rawAccountsMap = new Map();
   const transactions = [];
   const removedIds = [];

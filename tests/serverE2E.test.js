@@ -395,6 +395,26 @@ describe('HTTP server and Streamable HTTP MCP E2E', () => {
     assert.equal(rec.res.status, 200);
     const recPayload = JSON.parse(rec.json.result.content[0].text);
     assert.equal(recPayload.best.cardName, 'Amex Gold');
+    assert.ok(recPayload.perspectives);
+    assert.ok(recPayload.perspectives.maxValue);
+    assert.ok(recPayload.perspectives.cashBack);
+
+    const walletRes = await mcpCall(READ_TOKEN, {
+      jsonrpc: '2.0',
+      id: 31,
+      method: 'tools/call',
+      params: {
+        name: 'get_wallet_summary',
+        arguments: {},
+      },
+    });
+    assert.equal(walletRes.res.status, 200);
+    const walletPayload = JSON.parse(walletRes.json.result.content[0].text);
+    const goldSummary = walletPayload.cards.find((c) => c.id === 'card-gold');
+    assert.ok(goldSummary.effectiveMultipliers);
+    assert.ok(Array.isArray(goldSummary.capRules));
+    assert.ok(Array.isArray(goldSummary.capHeadroom));
+    assert.ok(goldSummary.capHeadroom.some((h) => h.capAmount === 25000 && h.period === 'annual'));
 
     const plan = await mcpCall(READ_TOKEN, {
       jsonrpc: '2.0',
@@ -1456,6 +1476,100 @@ describe('Bank token crypto, card matcher, and 1-click Plaid Link endpoints', ()
       assert.equal(Object.keys(seededOffers[0]).length, 17);
     } finally {
       await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it('requests 365 days on initial Plaid Link only and maps HOME_IMPROVEMENT and DEPARTMENT_STORE', async () => {
+    const { createPlaidLinkToken, syncPlaidTransactions } = await import('../src/server/bankAdapters.js');
+    const origFetch = globalThis.fetch;
+    const capturedBodies = [];
+
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(init?.body || '{}');
+      capturedBodies.push({ url: String(url), body });
+      if (String(url).includes('/link/token/create')) {
+        return {
+          ok: true,
+          async json() {
+            return { link_token: 'link-test-365', expiration: '2027-02-01T00:00:00Z' };
+          },
+        };
+      }
+      if (String(url).includes('/transactions/sync')) {
+        return {
+          ok: true,
+          async json() {
+            return {
+              accounts: [
+                { id: 'acc-1', account_id: 'acc-1', name: 'Discover it', mask: '1111', type: 'credit', subtype: 'credit card' },
+              ],
+              added: [
+                {
+                  transaction_id: 'tx-hd',
+                  account_id: 'acc-1',
+                  merchant_name: 'Local Supply Co',
+                  amount: 120.5,
+                  date: '2027-01-04',
+                  pending: false,
+                  personal_finance_category: {
+                    primary: 'HOME_IMPROVEMENT',
+                    detailed: 'HOME_IMPROVEMENT_HARDWARE',
+                  },
+                },
+                {
+                  transaction_id: 'tx-dept',
+                  account_id: 'acc-1',
+                  merchant_name: 'Downtown Goods',
+                  amount: 85.0,
+                  date: '2027-01-06',
+                  pending: false,
+                  personal_finance_category: {
+                    primary: 'GENERAL_MERCHANDISE',
+                    detailed: 'GENERAL_MERCHANDISE_DEPARTMENT_STORES',
+                  },
+                },
+              ],
+              removed: [],
+              next_cursor: 'cur-1',
+              has_more: false,
+            };
+          },
+        };
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    try {
+      await createPlaidLinkToken({
+        clientId: 'cid',
+        secret: 'sec',
+        env: 'production',
+        uid: 'u1',
+      });
+      assert.deepEqual(capturedBodies[0].body.transactions, { days_requested: 365 });
+      assert.deepEqual(capturedBodies[0].body.products, ['transactions']);
+
+      await createPlaidLinkToken({
+        clientId: 'cid',
+        secret: 'sec',
+        env: 'production',
+        uid: 'u1',
+        accessToken: 'existing-item-token',
+      });
+      assert.equal(capturedBodies[1].body.transactions, undefined);
+      assert.equal(capturedBodies[1].body.products, undefined);
+
+      const syncRes = await syncPlaidTransactions({
+        clientId: 'cid',
+        secret: 'sec',
+        env: 'production',
+        accessToken: 'existing-item-token',
+      });
+      assert.equal(syncRes.transactions.length, 2);
+      assert.equal(syncRes.transactions[0].category, 'home_improvement');
+      assert.equal(syncRes.transactions[1].category, 'department_stores');
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 });

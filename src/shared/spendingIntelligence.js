@@ -4,7 +4,12 @@
  * AI briefing module (browser + Node ESM compatible, zero external deps).
  */
 
-import { CARD_CATALOG, CATEGORIES } from './rewardsEngine.js';
+import {
+  CARD_CATALOG,
+  CATEGORIES,
+  computeCardCapHeadroom,
+  getCardActiveBonusContext,
+} from './rewardsEngine.js';
 
 const CATEGORY_LABEL_MAP = Object.fromEntries(CATEGORIES.map((c) => [c.id, c.label]));
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -89,33 +94,55 @@ function getAnnualCreditValue(cardOrCatalog, activeOffers = []) {
   }, 0);
 }
 
-function resolveCardMultiplierForCategory(card, category) {
-  const mults = card?.multipliers && typeof card.multipliers === 'object' ? card.multipliers : {};
-  const base = toNumber(mults.other, 1);
-  if (Object.hasOwn(mults, category) && toNumber(mults[category], 0) > 0) {
-    return { catMult: toNumber(mults[category], base), baseMult: base, capKey: category };
+function resolveCardMultiplierForCategory(mults, category) {
+  const safeMults = mults && typeof mults === 'object' ? mults : {};
+  const base = toNumber(safeMults.other, 1);
+  if (Object.hasOwn(safeMults, category) && toNumber(safeMults[category], 0) > 0) {
+    return { catMult: toNumber(safeMults[category], base), baseMult: base, matchedKey: category };
   }
-  if ((category === 'flights' || category === 'hotels' || category === 'transit') && toNumber(mults.travel, 0) > 0) {
-    return { catMult: toNumber(mults.travel, base), baseMult: base, capKey: 'travel' };
+  if ((category === 'flights' || category === 'hotels' || category === 'transit') && toNumber(safeMults.travel, 0) > 0) {
+    return { catMult: toNumber(safeMults.travel, base), baseMult: base, matchedKey: 'travel' };
   }
-  return { catMult: base, baseMult: base, capKey: null };
+  return { catMult: base, baseMult: base, matchedKey: null };
 }
 
-function effectiveCardAnnualValueForSpend(card, monthlySpendByCat) {
+function effectiveCardAnnualValueForSpend(card, monthlySpendByCat, now = new Date()) {
   const cpp = Math.max(0.5, toNumber(card?.pointValueCents, 1.0));
-  const caps = card?.monthlyCaps && typeof card.monthlyCaps === 'object' ? card.monthlyCaps : {};
-  let monthlyValueUsd = 0;
+  const { effectiveMultipliers, capRules } = getCardActiveBonusContext(card, now);
+  const remainingByRule = new Map();
+  for (const rule of capRules) {
+    const annualCap = rule.period === 'monthly'
+      ? rule.limit * 12
+      : rule.period === 'quarterly'
+        ? rule.limit * 4
+        : rule.limit;
+    remainingByRule.set(rule.id, Math.max(0, annualCap));
+  }
+
+  let annualValueUsd = 0;
 
   for (const [cat, monthlyUsd] of Object.entries(monthlySpendByCat)) {
-    if (monthlyUsd <= 0) continue;
-    const { catMult, baseMult, capKey } = resolveCardMultiplierForCategory(card, cat);
-    const cap = capKey && Object.hasOwn(caps, capKey) ? toNumber(caps[capKey], Infinity) : Infinity;
-    const cappedSpend = cap > 0 && Number.isFinite(cap) ? Math.min(monthlyUsd, cap) : monthlyUsd;
-    const overflowSpend = Math.max(0, monthlyUsd - cappedSpend);
+    const annualUsd = toNumber(monthlyUsd, 0) * 12;
+    if (annualUsd <= 0) continue;
+    const { catMult, baseMult, matchedKey } = resolveCardMultiplierForCategory(effectiveMultipliers, cat);
+    const matchingRule = capRules.find((r) => {
+      const cats = r.categories || [];
+      if (cats.includes(cat) || (matchedKey && cats.includes(matchedKey))) return true;
+      if ((cat === 'flights' || cat === 'hotels') && cats.includes('travel')) return true;
+      return false;
+    }) || null;
+
+    let cappedSpend = annualUsd;
+    if (matchingRule && remainingByRule.has(matchingRule.id)) {
+      const rem = remainingByRule.get(matchingRule.id);
+      cappedSpend = Math.min(annualUsd, rem);
+      remainingByRule.set(matchingRule.id, Math.max(0, rem - cappedSpend));
+    }
+    const overflowSpend = Math.max(0, annualUsd - cappedSpend);
     const pts = cappedSpend * catMult + overflowSpend * baseMult;
-    monthlyValueUsd += (pts * cpp) / 100;
+    annualValueUsd += (pts * cpp) / 100;
   }
-  return round2(monthlyValueUsd * 12);
+  return round2(annualValueUsd);
 }
 
 function detectRecurringSubscriptions(auditedTxs, cards) {
@@ -267,7 +294,7 @@ function detectEcosystemSynergies(cards) {
   return synergies;
 }
 
-function computeWalletGapAnalysis({ cards, monthlySpendByCat, totalSpentUsd, txCount }) {
+function computeWalletGapAnalysis({ cards, monthlySpendByCat, totalSpentUsd, txCount, now = new Date() }) {
   if (totalSpentUsd < 100 || txCount < 3 || Object.keys(monthlySpendByCat).length === 0) {
     return [];
   }
@@ -281,7 +308,7 @@ function computeWalletGapAnalysis({ cards, monthlySpendByCat, totalSpentUsd, txC
     if (monthlyUsd <= 0) continue;
     let bestCatAnnual = 0;
     for (const c of cards) {
-      const val = effectiveCardAnnualValueForSpend(c, { [cat]: monthlyUsd });
+      const val = effectiveCardAnnualValueForSpend(c, { [cat]: monthlyUsd }, now);
       if (val > bestCatAnnual) bestCatAnnual = val;
     }
     currentAnnualEarnUsd += bestCatAnnual;
@@ -297,10 +324,10 @@ function computeWalletGapAnalysis({ cards, monthlySpendByCat, totalSpentUsd, txC
       if (monthlyUsd <= 0) continue;
       let existingBest = 0;
       for (const c of cards) {
-        const val = effectiveCardAnnualValueForSpend(c, { [cat]: monthlyUsd });
+        const val = effectiveCardAnnualValueForSpend(c, { [cat]: monthlyUsd }, now);
         if (val > existingBest) existingBest = val;
       }
-      const candVal = effectiveCardAnnualValueForSpend(cand, { [cat]: monthlyUsd });
+      const candVal = effectiveCardAnnualValueForSpend(cand, { [cat]: monthlyUsd }, now);
       if (candVal > existingBest + 0.5) {
         combinedAnnualEarnUsd += candVal;
         winningCategories.push({
@@ -670,6 +697,7 @@ export function buildSpendingIntelligence({
     monthlySpendByCat,
     totalSpentUsd,
     txCount: totalTxCount,
+    now,
   });
   const persona = classifyPersona({
     categoryProfile,
@@ -681,6 +709,41 @@ export function buildSpendingIntelligence({
   });
   const redemptionPlaybook = buildRedemptionPlaybook(safeCards, persona);
 
+  const safeTxs = Array.isArray(transactions) ? transactions : [];
+  const capHeadroom = [];
+  const activeRotatingCalendars = [];
+  for (const card of safeCards) {
+    const cid = getCardId(card);
+    const { rotatingQuarter } = getCardActiveBonusContext(card, now);
+    if (rotatingQuarter) {
+      activeRotatingCalendars.push({
+        cardId: cid,
+        cardName: card.name,
+        quarter: rotatingQuarter.quarter,
+        label: rotatingQuarter.label,
+        categories: rotatingQuarter.categories,
+        rate: rotatingQuarter.rate,
+        activationUrl: rotatingQuarter.activationUrl,
+      });
+    }
+    const rules = computeCardCapHeadroom(card, safeTxs, now);
+    for (const h of rules) {
+      capHeadroom.push({
+        cardId: cid,
+        cardName: card.name,
+        label: h.label,
+        period: h.period,
+        periodKey: h.periodKey,
+        capAmount: h.capAmount,
+        usedUsd: h.usedUsd,
+        remainingUsd: h.remainingUsd,
+        pctUsed: h.pctUsed,
+        resetLabel: h.resetLabel,
+        isRotating: h.isRotating,
+      });
+    }
+  }
+
   return {
     privacyMode: 'balanced',
     generatedAt: now.toISOString(),
@@ -689,6 +752,8 @@ export function buildSpendingIntelligence({
     categoryProfile,
     recurringSubscriptions,
     cardUtilization,
+    capHeadroom,
+    activeRotatingCalendars,
     ecosystemSynergies,
     redemptionPlaybook,
     walletGapAnalysis,
@@ -774,6 +839,12 @@ export function formatIntelligenceForAi(intelligence, {
       estAnnualCreditsUsd: money(c.estAnnualCreditsUsd),
       estNetValueUsd: money(c.estNetValueUsd),
     })),
+    capHeadroom: (intelligence?.capHeadroom || []).map((h) => ({
+      ...h,
+      usedUsd: money(h.usedUsd),
+      remainingUsd: money(h.remainingUsd),
+    })),
+    activeRotatingCalendars: intelligence?.activeRotatingCalendars || [],
     ecosystemSynergies: intelligence?.ecosystemSynergies || [],
     redemptionPlaybook: (intelligence?.redemptionPlaybook || []).map((p) => ({
       ...p,

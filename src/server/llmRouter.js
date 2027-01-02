@@ -5,6 +5,8 @@ import {
   answerQuickQuestion,
   auditTransactions,
   buildCoachingPlan,
+  computeCardCapHeadroom,
+  getCardActiveBonusContext,
 } from '../shared/rewardsEngine.js';
 import {
   buildSpendingIntelligence,
@@ -160,24 +162,50 @@ function buildGroundingContext({
   });
 
   // Strip account numbers / last4 / internal notes for minimal privacy-preserving LLM grounding
-  const safeWallet = (cards || []).map((c) => ({
-    name: c.name,
-    issuer: c.issuer,
-    annualFee: c.annualFee || 0,
-    rewardCurrency: c.rewardCurrency,
-    pointValueCents: c.pointValueCents,
-    pointsBalance: strict
-      ? Math.round(Number(c.pointsBalance || 0) / 1000) * 1000
-      : (c.pointsBalance || 0),
-    redemptionMode: c.redemptionMode || 'unknown',
-    multipliers: c.multipliers || {},
-    monthlyCaps: c.monthlyCaps || {},
-    transferPartners: Array.isArray(c.transferPartners) ? c.transferPartners.slice(0, 6) : [],
-    welcomeBonusActive: Boolean(c.welcomeBonus?.active),
-    welcomeBonusRemaining: c.welcomeBonus?.active
-      ? Math.max(0, (Number(c.welcomeBonus.targetSpend) || 0) - (Number(c.welcomeBonus.spent) || 0))
-      : 0,
-  }));
+  const now = new Date();
+  const safeWallet = (cards || []).map((c) => {
+    const bonusCtx = getCardActiveBonusContext(c, now);
+    const capHeadroom = computeCardCapHeadroom(c, transactions, now).map((h) => ({
+      label: h.label,
+      period: h.period,
+      periodKey: h.periodKey,
+      capAmount: h.capAmount,
+      usedUsd: strict ? Math.round(Number(h.usedUsd || 0) / 10) * 10 : h.usedUsd,
+      remainingUsd: strict ? Math.round(Number(h.remainingUsd || 0) / 10) * 10 : h.remainingUsd,
+      pctUsed: h.pctUsed,
+      resetLabel: h.resetLabel,
+      isRotating: h.isRotating,
+    }));
+    return {
+      name: c.name,
+      issuer: c.issuer,
+      annualFee: c.annualFee || 0,
+      rewardCurrency: c.rewardCurrency,
+      pointValueCents: c.pointValueCents,
+      pointsBalance: strict
+        ? Math.round(Number(c.pointsBalance || 0) / 1000) * 1000
+        : (c.pointsBalance || 0),
+      redemptionMode: c.redemptionMode || 'unknown',
+      multipliers: c.multipliers || {},
+      effectiveMultipliers: bonusCtx.effectiveMultipliers,
+      monthlyCaps: c.monthlyCaps || {},
+      rotatingQuarter: bonusCtx.rotatingQuarter
+        ? {
+            quarter: bonusCtx.rotatingQuarter.quarter,
+            label: bonusCtx.rotatingQuarter.label,
+            categories: bonusCtx.rotatingQuarter.categories,
+            rate: bonusCtx.rotatingQuarter.rate,
+            activationUrl: bonusCtx.rotatingQuarter.activationUrl,
+          }
+        : null,
+      capHeadroom,
+      transferPartners: Array.isArray(c.transferPartners) ? c.transferPartners.slice(0, 6) : [],
+      welcomeBonusActive: Boolean(c.welcomeBonus?.active),
+      welcomeBonusRemaining: c.welcomeBonus?.active
+        ? Math.max(0, (Number(c.welcomeBonus.targetSpend) || 0) - (Number(c.welcomeBonus.spent) || 0))
+        : 0,
+    };
+  });
 
   const safeOffers = (offers || [])
     .filter((o) => !o.status || o.status === 'active')
@@ -218,8 +246,9 @@ function buildGroundingContext({
 
 const SYSTEM_INSTRUCTION = [
   'You are RewardCoach, an elite, mathematically grounded credit card rewards strategist and behavioral spending coach.',
-  'Always analyze ALL relevant signals in the JSON intelligenceBrief before answering: spending persona, monthly trends, ticket-size distribution, weekday/weekend rhythm, recurring subscriptions, category return gaps, card utilization & fee ROI, ecosystem pooling synergies (e.g., Freedom -> Sapphire, Savor -> Venture, Double Cash -> Strata), points-redemption playbook, expiring credits/offers, and spend-matched wallet gap opportunities.',
-  'Ground every number, multiplier, point valuation, offer credit, and card name strictly in the JSON provided — never invent balances, fees, or unverified offers.',
+  'Always analyze ALL relevant signals in the JSON intelligenceBrief before answering: spending persona, monthly trends, ticket-size distribution, weekday/weekend rhythm, recurring subscriptions, category return gaps, cap headroom, active rotating 5% quarterly calendars, card utilization & fee ROI, ecosystem pooling synergies (e.g., Freedom -> Sapphire, Savor -> Venture, Double Cash -> Strata), points-redemption playbook, expiring credits/offers, and spend-matched wallet gap opportunities.',
+  'When recommending a card for a purchase, present multi-perspective trade-offs whenever relevant (Max Travel Value vs. Pure Cash Back vs. Active Offer/Credit vs. Welcome Bonus Progress vs. Cap Headroom & Rotating 5% Activation).',
+  'Ground every number, multiplier, point valuation, cap limit, offer credit, and card name strictly in the JSON provided — never invent balances, fees, or unverified offers.',
   'If a transferable-currency card is set to auto_statement_credit or manual_cashback, explicitly warn the user to turn it off and recommend specific transfer partners matching their spending persona.',
   'When privacyMode is "strict", respect the anonymized labels (never guess real merchant names).',
   'Never ask for card numbers, SSNs, or bank passwords. Give concrete, ranked, dollar-quantified recommendations in crisp Markdown.',

@@ -1332,6 +1332,7 @@ export default function App() {
               <WalletView
                 cards={cards}
                 offers={offers}
+                transactions={transactions}
                 categories={CATEGORIES}
                 catalog={CARD_CATALOG}
                 autoOpenCustomCard={autoOpenCustomCard}

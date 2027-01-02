@@ -124,4 +124,45 @@ describe('spendingIntelligence', () => {
     assert.ok(strict.ecosystemSynergies.length > 0);
     assert.ok(strict.walletGapAnalysis.length > 0);
   });
+
+  it('exposes capHeadroom and activeRotatingCalendars and rounds cap dollars in strict mode', () => {
+    const now = new Date('2027-01-15T12:00:00Z');
+    const cardsWithRotating = [
+      ...wallet,
+      {
+        id: 'card-discover',
+        catalogId: 'discover-it-cash-back',
+        name: 'Discover it Cash Back',
+        issuer: 'Discover',
+        annualFee: 0,
+        rewardCurrency: 'Cash Back',
+        pointValueCents: 1.0,
+        pointsBalance: 0,
+        redemptionMode: 'manual_cashback',
+        multipliers: { groceries: 5, gas: 5, other: 1 },
+        monthlyCaps: { groceries: 500, gas: 500 },
+        transferPartners: [],
+      },
+    ];
+    const q1Txs = [
+      { id: 'q1-1', cardId: 'card-discover', merchant: 'Home Depot', category: 'home_improvement', amount: 247, date: '2027-01-05' },
+      { id: 'q1-2', cardId: 'card-discover', merchant: 'Whole Foods', category: 'groceries', amount: 112, date: '2027-01-10' },
+    ];
+    const audit = auditTransactions({ cards: cardsWithRotating, transactions: q1Txs, offers: [] });
+    const intel = buildSpendingIntelligence({ cards: cardsWithRotating, transactions: q1Txs, offers: [], audit, now });
+
+    assert.equal(intel.activeRotatingCalendars.length, 1);
+    assert.equal(intel.activeRotatingCalendars[0].quarter, '2027-Q1');
+    const discCap = intel.capHeadroom.find((h) => h.cardId === 'card-discover');
+    assert.ok(discCap);
+    assert.equal(discCap.capAmount, 1500);
+    assert.equal(discCap.usedUsd, 359);
+    assert.equal(discCap.remainingUsd, 1141);
+
+    const strict = formatIntelligenceForAi(intel, { privacyMode: 'strict', audit, plan: [] });
+    const strictCap = strict.capHeadroom.find((h) => h.cardId === 'card-discover');
+    assert.equal(strictCap.usedUsd % 10, 0);
+    assert.equal(strictCap.remainingUsd % 10, 0);
+    assert.equal(strict.activeRotatingCalendars.length, 1);
+  });
 });
