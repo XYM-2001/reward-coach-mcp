@@ -15,6 +15,8 @@ import {
   buildSpendingIntelligence,
   formatIntelligenceForAi,
 } from '../shared/spendingIntelligence.js';
+import { scoreOffersForUserSpending } from '../shared/offerAutomation.js';
+import { applyOfferReconciliation, upsertOffersBatch } from './offerSync.js';
 
 async function loadOwnerData(ownerId, db = adminDb, need = {}) {
   const {
@@ -303,21 +305,30 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
 
   server.tool(
     'list_active_offers_and_credits',
-    'List merchant offers and recurring card credits tracked in the user account.',
+    'List merchant offers and recurring card credits tracked in the user account, scored and sorted by relevance to spending history.',
     {
       includeInactive: z.boolean().optional().default(false).describe('Include used or expired offers/credits'),
+      onlyMatchingSpending: z.boolean().optional().default(false).describe('Only return offers matching user spending history (high or medium relevance)'),
     },
-    async ({ includeInactive = false }) => {
-      const { offers } = await loadOwnerData(ownerId, db, {
-        cards: false,
-        transactions: false,
+    async ({ includeInactive = false, onlyMatchingSpending = false }) => {
+      const { cards, transactions, offers } = await loadOwnerData(ownerId, db, {
+        cards: true,
+        transactions: true,
         offers: true,
         actions: false,
       });
       const filtered = includeInactive
         ? offers
         : offers.filter((o) => !o.status || o.status === 'active');
-      return jsonContent({ count: filtered.length, offers: filtered });
+      const scored = scoreOffersForUserSpending({ offers: filtered, transactions, cards });
+      const results = onlyMatchingSpending
+        ? scored.scoredOffers.filter((o) => o.relevance !== 'low')
+        : scored.scoredOffers;
+      return jsonContent({
+        count: results.length,
+        matchingSpendingCount: scored.matchingCount,
+        offers: results,
+      });
     },
   );
 
@@ -384,7 +395,25 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
       };
 
       const ref = await db.collection('transactions').add(newTx);
-      return jsonContent({ id: ref.id, ...newTx, createdAt: nowTs.toDate().toISOString() });
+      const reconciled = await applyOfferReconciliation({
+        db,
+        uid: ownerId,
+        offers,
+        transactions: [...transactions, { id: ref.id, ...newTx }],
+        cards,
+      });
+
+      return jsonContent({
+        id: ref.id,
+        ...newTx,
+        createdAt: nowTs.toDate().toISOString(),
+        offersReconciled: {
+          autoUsedCount: reconciled.autoUsedCount,
+          autoExpiredCount: reconciled.autoExpiredCount,
+          autoResetCount: reconciled.autoResetCount,
+          updatedCreditCount: reconciled.updatedCreditCount,
+        },
+      });
     },
   );
 
@@ -463,6 +492,134 @@ function buildMcpServer({ ownerId, scopes, db = adminDb }) {
         ...record,
         createdAt: nowTs.toDate().toISOString(),
         updatedAt: nowTs.toDate().toISOString(),
+      });
+    },
+  );
+
+  server.tool(
+    'batch_add_offers',
+    'Bulk-add merchant offers/coupons (e.g. from mobile screenshots or emailed offers) with automatic deduplication and instant reconciliation against recent transactions. Requires write scope.',
+    {
+      cardId: z.string().min(1).describe('ID or exact name of the wallet card these offers belong to'),
+      offers: z.array(z.object({
+        title: z.string().optional(),
+        merchant: z.string().optional(),
+        category: z.string().optional(),
+        kind: z.enum(['merchant_offer', 'recurring_credit']).optional(),
+        rewardType: z.string().optional(),
+        rewardAmount: z.number().nonnegative(),
+        minSpend: z.number().nonnegative().optional(),
+        maxReward: z.number().nonnegative().optional(),
+        cadence: z.enum(['once', 'monthly', 'quarterly', 'semiannual', 'annual']).optional(),
+        expiresAt: z.string().optional(),
+      })).min(1).max(100),
+    },
+    async ({ cardId, offers: incomingOffers }) => {
+      if (!hasWrite) {
+        return errorContent('Write scope required: this MCP token is read-only.');
+      }
+
+      const { cards, transactions, offers } = await loadOwnerData(ownerId, db, {
+        cards: true,
+        transactions: true,
+        offers: true,
+        actions: false,
+      });
+      const card = findWalletCard(cards, cardId);
+      if (!card) {
+        return errorContent(`Card "${cardId}" not found in your wallet.`);
+      }
+
+      const upserted = await upsertOffersBatch({
+        db,
+        uid: ownerId,
+        cards,
+        existingOffers: offers,
+        incomingOffers,
+        defaultCardId: card.id,
+        defaultCardName: card.name || '',
+      });
+
+      let allOffers = [...offers, ...upserted.createdOffers];
+      if (upserted.updatedCount > 0) {
+        const refreshed = await loadOwnerData(ownerId, db, {
+          cards: false,
+          transactions: false,
+          offers: true,
+          actions: false,
+        });
+        allOffers = refreshed.offers;
+      }
+
+      const reconciled = await applyOfferReconciliation({
+        db,
+        uid: ownerId,
+        offers: allOffers,
+        transactions,
+        cards,
+      });
+
+      const scored = scoreOffersForUserSpending({
+        offers: upserted.createdOffers,
+        transactions,
+        cards,
+      });
+
+      const offersReconciled = {
+        autoUsedCount: reconciled.autoUsedCount,
+        autoExpiredCount: reconciled.autoExpiredCount,
+        autoResetCount: reconciled.autoResetCount,
+        updatedCreditCount: reconciled.updatedCreditCount,
+      };
+      const parts = [
+        `Added ${upserted.createdCount}`,
+        upserted.updatedCount > 0 ? `reactivated ${upserted.updatedCount}` : null,
+        upserted.skippedCount > 0 ? `skipped ${upserted.skippedCount} duplicate${upserted.skippedCount === 1 ? '' : 's'}` : null,
+        scored.matchingCount > 0 ? `${scored.matchingCount} match spending history` : null,
+        reconciled.autoUsedCount > 0 ? `${reconciled.autoUsedCount} auto-marked used` : null,
+        reconciled.autoExpiredCount > 0 ? `${reconciled.autoExpiredCount} auto-expired` : null,
+      ].filter(Boolean);
+
+      return jsonContent({
+        ok: true,
+        cardId: card.id,
+        cardName: card.name || '',
+        createdCount: upserted.createdCount,
+        updatedCount: upserted.updatedCount,
+        skippedCount: upserted.skippedCount,
+        unmatchedCardCount: upserted.unmatchedCardCount,
+        matchingSpendingCount: scored.matchingCount,
+        offersReconciled,
+        summary: parts.join(' · '),
+      });
+    },
+  );
+
+  server.tool(
+    'reconcile_offers_with_transactions',
+    'Reconcile saved offers and recurring credits against transaction history (auto-marks used offers, expires past-due offers, resets recurring credit cycles, and updates partial credit progress). Requires write scope.',
+    {},
+    async () => {
+      if (!hasWrite) {
+        return errorContent('Write scope required: this MCP token is read-only.');
+      }
+
+      const { cards, transactions, offers } = await loadOwnerData(ownerId, db, {
+        cards: true,
+        transactions: true,
+        offers: true,
+        actions: false,
+      });
+      const reconciled = await applyOfferReconciliation({
+        db,
+        uid: ownerId,
+        offers,
+        transactions,
+        cards,
+      });
+      return jsonContent({
+        ok: true,
+        ...reconciled,
       });
     },
   );

@@ -146,15 +146,44 @@ export default function McpAgentView({ user, apiFetch, onSignIn, onToast }) {
               <KeyRound size={15} aria-hidden="true" />
               <span>{creating ? 'Creating...' : 'Connect Antigravity'}</span>
             </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={creating}
+              onClick={() => createToken('Antigravity Mobile', 'write')}
+            >
+              <span>Connect with Write Access</span>
+            </button>
             {!showGuide && (
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="btn btn-ghost"
                 onClick={() => setShowGuide(true)}
               >
                 View setup guide
               </button>
             )}
+          </div>
+
+          <div
+            className="row-between small secondary"
+            style={{
+              gap: 8,
+              paddingTop: 12,
+              borderTop: '1px solid var(--border-hairline)',
+            }}
+          >
+            <span>
+              Sync Chase, Amex, Citi, Capital One, BoA, and Wells Fargo offers directly in Chrome.
+            </span>
+            <a
+              href="/rewardcoach-chrome-extension.zip"
+              download
+              className="btn-link small"
+              style={{ flexShrink: 0 }}
+            >
+              Download Chrome Extension (.zip)
+            </a>
           </div>
 
           <details className="advanced-details">

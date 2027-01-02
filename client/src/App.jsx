@@ -635,13 +635,14 @@ export default function App() {
         const record = buildScoredTxRecord(authed.uid, rawTx);
         await addDoc(collection(db, 'transactions'), record);
         showToast(`Logged ${record.merchant}.`);
+        apiFetch('/api/offers/reconcile', { method: 'POST', body: '{}' }).catch(() => {});
         return true;
       } catch (err) {
         reportFirestoreError(err, OperationType.CREATE, 'transactions', 'Could not log purchase.');
         return false;
       }
     },
-    [ensureAuthenticated, buildScoredTxRecord, showToast, reportFirestoreError]
+    [ensureAuthenticated, buildScoredTxRecord, showToast, apiFetch, reportFirestoreError]
   );
 
   const refreshBankConnections = useCallback(async () => {
@@ -868,6 +869,7 @@ export default function App() {
         } else {
           const synced = Number(res?.syncedCount || 0);
           const upgraded = Number(res?.upgradedCardsCount || 0);
+          const autoUsed = Number(res?.offersReconciled?.autoUsedCount || 0);
           const parts = [];
           if (upgraded > 0) {
             parts.push(`identified ${upgraded} ${upgraded === 1 ? 'card' : 'cards'}`);
@@ -875,7 +877,16 @@ export default function App() {
           if (synced > 0) {
             parts.push(`synced ${synced} new ${synced === 1 ? 'purchase' : 'purchases'}`);
           }
-          showToast(parts.length ? `${parts[0][0].toUpperCase()}${parts.join(' and ').slice(1)}.` : 'Already up to date.');
+          let message = parts.length
+            ? `${parts[0][0].toUpperCase()}${parts.join(' and ').slice(1)}`
+            : 'Already up to date';
+          if (autoUsed > 0) {
+            const offerWord = autoUsed === 1 ? 'offer' : 'offers';
+            message = parts.length
+              ? `${message}, marked ${autoUsed} ${offerWord} used`
+              : `Marked ${autoUsed} ${offerWord} used`;
+          }
+          showToast(`${message}.`);
         }
         return true;
       } catch (err) {
@@ -1075,6 +1086,37 @@ export default function App() {
     },
     [ensureAuthenticated, showToast, reportFirestoreError]
   );
+
+  const handleReconcileOffers = useCallback(async () => {
+    const authed = await ensureAuthenticated();
+    if (!authed) return null;
+    try {
+      const res = await apiFetch('/api/offers/reconcile', {
+        method: 'POST',
+        body: '{}',
+      });
+      const autoUsed = Number(res?.autoUsedCount || 0);
+      const autoExpired = Number(res?.autoExpiredCount || 0);
+      const autoReset = Number(res?.autoResetCount || 0);
+      const updatedCredits = Number(res?.updatedCreditCount || 0);
+      const parts = [];
+      if (autoUsed > 0) parts.push(`${autoUsed} marked used`);
+      if (autoExpired > 0) parts.push(`${autoExpired} expired`);
+      if (autoReset > 0) parts.push(`${autoReset} reset`);
+      if (updatedCredits > 0) {
+        parts.push(`${updatedCredits} ${updatedCredits === 1 ? 'credit' : 'credits'} updated`);
+      }
+      showToast(
+        parts.length
+          ? `Updated: ${parts.join(', ')}.`
+          : 'All perks and credits are up to date.'
+      );
+      return res;
+    } catch (err) {
+      showToast(err?.message || 'Could not check perks right now.', 'error');
+      return null;
+    }
+  }, [ensureAuthenticated, apiFetch, showToast]);
 
   const handleSetCoachingStatus = useCallback(
     async (ruleKey, status) => {
@@ -1367,13 +1409,20 @@ export default function App() {
               <OffersCreditsView
                 cards={cards}
                 offers={offers}
+                transactions={transactions}
                 categories={CATEGORIES}
                 catalog={CARD_CATALOG}
                 parseBankOffersText={parseBankOffersText}
+                apiFetch={apiFetch}
+                vaultSecrets={vaultSecrets}
+                vaultUnlocked={vaultUnlocked}
+                onNavigate={navigateTo}
+                onToast={showToast}
                 onSaveOffer={handleSaveOffer}
                 onAddOffersBatch={handleAddOffersBatch}
                 onToggleOfferStatus={handleToggleOfferStatus}
                 onDeleteOffer={handleDeleteOffer}
+                onReconcileOffers={handleReconcileOffers}
               />
             )}
 

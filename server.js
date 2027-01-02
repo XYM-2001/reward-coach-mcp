@@ -29,6 +29,11 @@ import {
 import { isGenericCardName } from './src/shared/cardMatcher.js';
 import { runCoachChat } from './src/server/llmRouter.js';
 import { handleMcpRequest } from './src/server/mcpServer.js';
+import {
+  applyOfferReconciliation,
+  extractOffersFromScreenshot,
+  upsertOffersBatch,
+} from './src/server/offerSync.js';
 import { CARD_CATALOG, auditTransactions } from './src/shared/rewardsEngine.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -40,6 +45,7 @@ export function createApp(deps = {}) {
   const authMcp = deps.authenticateMcpToken || ((req) => authenticateMcpToken(req, { db }));
   const requireUser = deps.requireFirebaseUser || requireFirebaseUser;
   const handleMcp = deps.handleMcpRequest || ((req, res, auth) => handleMcpRequest(req, res, auth, { db }));
+  const extractScreenshot = deps.extractOffersFromScreenshot || extractOffersFromScreenshot;
   const plaid = {
     createPlaidLinkToken: deps.plaid?.createPlaidLinkToken || createPlaidLinkToken,
     exchangePlaidPublicToken: deps.plaid?.exchangePlaidPublicToken || exchangePlaidPublicToken,
@@ -103,6 +109,7 @@ export function createApp(deps = {}) {
     crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
   }));
 
+  app.use('/api/offers/extract-screenshot', express.json({ limit: '10mb' }));
   app.use(express.json({ limit: '2mb' }));
 
   const noStore = (_req, res, next) => {
@@ -363,9 +370,32 @@ export function createApp(deps = {}) {
       }
     }
 
+    let offersReconciled = {
+      autoUsedCount: 0,
+      autoExpiredCount: 0,
+      autoResetCount: 0,
+      updatedCreditCount: 0,
+    };
+    if (offers.length > 0) {
+      const reconciledOffers = await applyOfferReconciliation({
+        db,
+        uid,
+        offers,
+        transactions: auditedNew.length > 0 ? [...existingTxs, ...auditedNew] : existingTxs,
+        cards,
+      });
+      offersReconciled = {
+        autoUsedCount: reconciledOffers.autoUsedCount,
+        autoExpiredCount: reconciledOffers.autoExpiredCount,
+        autoResetCount: reconciledOffers.autoResetCount,
+        updatedCreditCount: reconciledOffers.updatedCreditCount,
+      };
+    }
+
     return {
       syncedCount: auditedNew.length,
       skippedCount,
+      offersReconciled,
       summary: {
         totalSpentUsd: summaryAudit.totalSpentUsd,
         totalEarnedUsd: summaryAudit.totalEarnedUsd,
@@ -381,6 +411,52 @@ export function createApp(deps = {}) {
     res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
     res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id, Accept');
   }
+
+  function setExtensionCorsHeaders(req, res) {
+    const origin = String(req.headers.origin || '').trim();
+    const isAllowed = Boolean(origin) && (
+      /^chrome-extension:\/\/[a-z0-9-]+$/i.test(origin)
+      || origin === 'https://reward-coach-m2dwuahlma-uw.a.run.app'
+      || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+    );
+    if (isAllowed) {
+      res.set('Access-Control-Allow-Origin', origin);
+      res.set('Vary', 'Origin');
+      res.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+  }
+
+  const requireUserOrMcpToken = ({ requireWrite = false } = {}) => async (req, res, next) => {
+    const match = String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
+    const token = match ? match[1].trim() : '';
+    if (!token) {
+      return res.status(401).json({ error: 'Missing Authorization Bearer token.' });
+    }
+    if (token.startsWith('rcmcp_')) {
+      try {
+        const auth = await authMcp(req);
+        if (!auth) {
+          return res.status(401).json({ error: 'Unauthorized: valid MCP bearer token required.' });
+        }
+        if (requireWrite && !(Array.isArray(auth.scopes) && auth.scopes.includes('write'))) {
+          return res.status(403).json({ error: 'Write scope required for this endpoint.' });
+        }
+        req.ownerId = auth.ownerId;
+        req.authType = 'mcp';
+        req.mcpScopes = auth.scopes;
+        return next();
+      } catch (err) {
+        console.error('[requireUserOrMcpToken]', err?.code || err?.name || 'error');
+        return res.status(500).json({ error: 'Authentication check failed.' });
+      }
+    }
+    return requireUser(req, res, () => {
+      req.ownerId = req.user.uid;
+      req.authType = 'firebase';
+      return next();
+    });
+  };
 
   // Health check
   app.get('/api/health', (_req, res) => {
@@ -735,7 +811,17 @@ export function createApp(deps = {}) {
         connId = addedRef.id;
       }
 
-      let imported = { syncedCount: 0, skippedCount: 0, summary: null };
+      let imported = {
+        syncedCount: 0,
+        skippedCount: 0,
+        summary: null,
+        offersReconciled: {
+          autoUsedCount: 0,
+          autoExpiredCount: 0,
+          autoResetCount: 0,
+          updatedCreditCount: 0,
+        },
+      };
       if (syncTransactions.length > 0 || removedIds.length > 0) {
         imported = await importNormalizedTransactions({
           uid: req.user.uid,
@@ -753,6 +839,7 @@ export function createApp(deps = {}) {
         addedCreditsCount: reconciled.addedCreditsCount,
         syncedCount: imported.syncedCount,
         skippedCount: imported.skippedCount,
+        offersReconciled: imported.offersReconciled,
         syncPending,
         summary: imported.summary,
       });
@@ -796,6 +883,12 @@ export function createApp(deps = {}) {
       let totalUpgradedCards = 0;
       let totalUnidentifiedCards = 0;
       let totalAddedCredits = 0;
+      const totalOffersReconciled = {
+        autoUsedCount: 0,
+        autoExpiredCount: 0,
+        autoResetCount: 0,
+        updatedCreditCount: 0,
+      };
       let syncPending = false;
       let needsReauth = false;
       let lastSummary = null;
@@ -897,6 +990,12 @@ export function createApp(deps = {}) {
         totalUpgradedCards += reconciled.upgradedCardsCount;
         totalUnidentifiedCards += reconciled.unidentifiedCardsCount;
         totalAddedCredits += reconciled.addedCreditsCount;
+        if (imported.offersReconciled) {
+          totalOffersReconciled.autoUsedCount += imported.offersReconciled.autoUsedCount || 0;
+          totalOffersReconciled.autoExpiredCount += imported.offersReconciled.autoExpiredCount || 0;
+          totalOffersReconciled.autoResetCount += imported.offersReconciled.autoResetCount || 0;
+          totalOffersReconciled.updatedCreditCount += imported.offersReconciled.updatedCreditCount || 0;
+        }
         lastSummary = imported.summary;
       }
 
@@ -916,6 +1015,7 @@ export function createApp(deps = {}) {
         upgradedCardsCount: totalUpgradedCards,
         unidentifiedCardsCount: totalUnidentifiedCards,
         addedCreditsCount: totalAddedCredits,
+        offersReconciled: totalOffersReconciled,
         syncPending,
         needsReauth,
         connections,
@@ -1261,6 +1361,186 @@ export function createApp(deps = {}) {
     } catch (err) {
       console.error('[POST /api/cards/:cardId/identify]', err?.code || err?.name || 'error');
       return res.status(500).json({ error: 'Failed to identify card.' });
+    }
+  });
+
+  // Offer sync, reconciliation, and vision screenshot extraction endpoints
+  const withExtensionCors = (req, res, next) => {
+    setExtensionCorsHeaders(req, res);
+    next();
+  };
+
+  app.options('/api/offers/wallet-cards', (req, res) => {
+    setExtensionCorsHeaders(req, res);
+    return res.status(204).end();
+  });
+  app.options('/api/offers/sync', (req, res) => {
+    setExtensionCorsHeaders(req, res);
+    return res.status(204).end();
+  });
+  app.options('/api/offers/reconcile', (req, res) => {
+    setExtensionCorsHeaders(req, res);
+    return res.status(204).end();
+  });
+
+  app.get(
+    '/api/offers/wallet-cards',
+    withExtensionCors,
+    requireUserOrMcpToken({ requireWrite: false }),
+    async (req, res) => {
+      try {
+        const { cards, offers } = await loadUserCollections(req.ownerId, {
+          cards: true,
+          transactions: false,
+          offers: true,
+          actions: false,
+        });
+        return res.json({
+          cards: cards.map((c) => ({
+            id: c.id,
+            name: c.name,
+            issuer: c.issuer || '',
+            last4: c.last4 || '',
+            network: c.network || '',
+          })),
+          activeOffersCount: offers.filter((o) => !o.status || o.status === 'active').length,
+        });
+      } catch (err) {
+        console.error('[GET /api/offers/wallet-cards]', err?.code || err?.name || 'error');
+        return res.status(500).json({ error: 'Failed to load wallet cards.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/offers/sync',
+    withExtensionCors,
+    requireUserOrMcpToken({ requireWrite: true }),
+    async (req, res) => {
+      const incomingOffers = req.body?.offers;
+      if (!Array.isArray(incomingOffers) || incomingOffers.length === 0) {
+        return res.status(400).json({ error: 'An array of one or more offers is required.' });
+      }
+
+      try {
+        const { cards, transactions, offers: existingOffers } = await loadUserCollections(req.ownerId, {
+          cards: true,
+          transactions: true,
+          offers: true,
+          actions: false,
+        });
+
+        const upserted = await upsertOffersBatch({
+          db,
+          uid: req.ownerId,
+          cards,
+          existingOffers,
+          incomingOffers,
+          defaultCardId: String(req.body?.cardId || '').trim(),
+          defaultCardName: String(req.body?.cardName || '').trim(),
+          defaultIssuer: String(req.body?.issuer || '').trim(),
+          defaultLast4: String(req.body?.last4 || '').trim(),
+        });
+
+        let allOffers = [...existingOffers, ...upserted.createdOffers];
+        if (upserted.updatedCount > 0) {
+          const refreshed = await loadUserCollections(req.ownerId, {
+            cards: false,
+            transactions: false,
+            offers: true,
+            actions: false,
+          });
+          allOffers = refreshed.offers;
+        }
+
+        const reconciled = await applyOfferReconciliation({
+          db,
+          uid: req.ownerId,
+          offers: allOffers,
+          transactions,
+          cards,
+        });
+
+        const offersReconciled = {
+          autoUsedCount: reconciled.autoUsedCount,
+          autoExpiredCount: reconciled.autoExpiredCount,
+          autoResetCount: reconciled.autoResetCount,
+          updatedCreditCount: reconciled.updatedCreditCount,
+        };
+
+        return res.json({
+          ok: true,
+          createdCount: upserted.createdCount,
+          addedCount: upserted.createdCount,
+          updatedCount: upserted.updatedCount,
+          skippedCount: upserted.skippedCount,
+          unmatchedCardCount: upserted.unmatchedCardCount,
+          resolvedCardId: upserted.resolvedCardId,
+          resolvedCardName: upserted.resolvedCardName,
+          autoUsedCount: reconciled.autoUsedCount,
+          offersReconciled,
+        });
+      } catch (err) {
+        console.error('[POST /api/offers/sync]', err?.code || err?.name || 'error');
+        return res.status(400).json({ error: err?.message || 'Failed to sync offers.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/offers/reconcile',
+    withExtensionCors,
+    requireUserOrMcpToken({ requireWrite: true }),
+    async (req, res) => {
+      try {
+        const { cards, transactions, offers } = await loadUserCollections(req.ownerId, {
+          cards: true,
+          transactions: true,
+          offers: true,
+          actions: false,
+        });
+        const reconciled = await applyOfferReconciliation({
+          db,
+          uid: req.ownerId,
+          offers,
+          transactions,
+          cards,
+        });
+        return res.json({
+          ok: true,
+          ...reconciled,
+        });
+      } catch (err) {
+        console.error('[POST /api/offers/reconcile]', err?.code || err?.name || 'error');
+        return res.status(500).json({ error: 'Failed to reconcile offers.' });
+      }
+    },
+  );
+
+  app.post('/api/offers/extract-screenshot', requireUser, async (req, res) => {
+    try {
+      const {
+        images,
+        provider = 'gemini',
+        apiKey = '',
+        model = '',
+        customBaseUrl = '',
+      } = req.body || {};
+      const result = await extractScreenshot({
+        images,
+        provider,
+        apiKey,
+        model,
+        customBaseUrl,
+      });
+      return res.json({
+        ok: true,
+        provider: result.provider,
+        model: result.model,
+        offers: result.offers,
+      });
+    } catch (err) {
+      return res.status(400).json({ error: err?.message || 'Failed to extract offers from screenshot.' });
     }
   });
 

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "node scripts/packExtension.mjs && vite build",
     "start": "node server.js",
     "test": "node --test tests/*.test.js",
     "lint:rules": "eslint firestore.rules"

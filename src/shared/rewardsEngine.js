@@ -3011,7 +3011,7 @@ function parseOfferExpiry(text, now = new Date()) {
     const days = Math.min(3650, Math.max(0, Number(rel[1]) || 0));
     return isoDateDaysOffset(days, now);
   }
-  const abs = s.match(/(?:exp(?:ires?)?|valid\s+(?:through|thru|until)|ends?)[:\s]+((?:\d{4}-\d{2}-\d{2})|(?:\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)|(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s*\d{2,4})?))/i);
+  const abs = s.match(/(?:offer\s+)?(?:exp(?:ires?|iration)?\.?(?:\s+on)?|valid\s+(?:through|thru|until|til)|ends?(?:\s+on)?)[:.\s]+((?:\d{4}-\d{2}-\d{2})|(?:\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)|(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s*\d{2,4})?))/i);
   if (abs) {
     return parseFlexibleDate(abs[1], String(now.getUTCFullYear())) || '';
   }
@@ -3023,13 +3023,13 @@ function extractOfferFromText(merchantHint, detailText, now) {
   if (!combined) return null;
 
   const pctMatch = combined.match(/(\d+(?:\.\d+)?)\s*%\s*(?:cash\s*)?(?:back|off)/i);
-  const ptsMatch = combined.match(/(?:get|earn|\+)\s*([\d,]+)\s*(?:bonus\s*)?(?:membership\s+rewards\s+|ultimate\s+rewards\s+)?(?:points|pts|miles)\b/i);
+  const ptsMatch = combined.match(/(?:get|earn|receive|\+)(?:\s*\+)?\s*([\d,]+)\s*(?:bonus\s*)?(?:membership\s+rewards\s+|ultimate\s+rewards\s+|thankyou\s+)?(?:bonus\s+)?(?:points|pts|miles)\b/i);
   const spendBackMatch = combined.match(/spend\s+\$?([\d,]+(?:\.\d{1,2})?)[^$]{0,45}?(?:get|earn|back)\s+\$?([\d,]+(?:\.\d{1,2})?)/i);
-  const backOnMatch = combined.match(/\$?([\d,]+(?:\.\d{1,2})?)\s*(?:cash\s*)?(?:back|off|statement\s+credit)\s+(?:on|when\s+you\s+spend|with)\s+\$?([\d,]+(?:\.\d{1,2})?)/i);
+  const backOnMatch = combined.match(/\$?([\d,]+(?:\.\d{1,2})?)\s*(?:cash\s*)?(?:back|off|statement\s+credit)\s+(?:on|when\s+you\s+spend|after\s+(?:you\s+)?spend(?:ing)?|with)\s+\$?([\d,]+(?:\.\d{1,2})?)/i);
   const flatMatch = combined.match(/(?:get|earn|\+)\s*\$([\d,]+(?:\.\d{1,2})?)\s*(?:cash\s*)?(?:back|statement\s+credit|off)?/i)
     || combined.match(/\$([\d,]+(?:\.\d{1,2})?)\s*(?:cash\s*)?(?:back|statement\s+credit)/i);
   const maxMatch = combined.match(/(?:up\s+to|max(?:imum)?(?:\s+of)?)\s+\$([\d,]+(?:\.\d{1,2})?)/i);
-  const minOnlyMatch = combined.match(/(?:spend|purchases?\s+of|on)\s+\$?([\d,]+(?:\.\d{1,2})?)(?:\+|\s+or\s+more)?/i);
+  const minOnlyMatch = combined.match(/(?:(?:after\s+)?(?:you\s+)?spend(?:ing)?|purchases?\s+of|on)\s+\$?([\d,]+(?:\.\d{1,2})?)(?:\+|\s+or\s+more)?/i);
 
   let rewardType = null;
   let rewardAmount = 0;
@@ -3126,18 +3126,21 @@ export function parseBankOffersText(rawText, { now = new Date() } = {}) {
     pendingDetails = [];
   };
 
+  const isExpiryLine = (line) => Boolean(parseOfferExpiry(line, now));
+
   const isDetailLine = (line) =>
-    /(?:\d+(?:\.\d+)?%\s*(?:cash\s*)?(?:back|off)|spend\s+\$?[\d,]+|\$[\d,]+\s*(?:cash\s*)?(?:back|off|statement\s+credit)|get\s+\$?[\d,]+|earn\s+\$?[\d,]+|bonus\s+points|\bpoints\b|\bexp(?:ires?)?[:\s]|\d+\s+days?\s+left)/i.test(line);
+    /(?:\d+(?:\.\d+)?%\s*(?:cash\s*)?(?:back|off)|spend\s+\$?[\d,]+|\$[\d,]+\s*(?:cash\s*)?(?:back|off|statement\s+credit)|get\s+\$?[\d,]+|earn\s+\$?[\d,]+|\+[\d,]+\s*(?:bonus\s*)?(?:membership\s+rewards\s+|ultimate\s+rewards\s+)?(?:points|pts|miles)\b|bonus\s+points|\bpoints\b|\bpts\b|\bmiles\b)/i.test(line)
+    || isExpiryLine(line);
 
   for (const line of lines) {
     // Single-line form: "Starbucks - 10% back up to $5, expires 01/31/2027"
-    const sepMatch = line.match(/^([^:$–—]+?)\s*(?:[:–—-]|\s+(?=spend\s|\d+(?:\.\d+)?%|\$[\d,]+\s*(?:cash\s*)?back))/i);
+    const sepMatch = line.match(/^([^:$–—]+?)\s*(?:[:–—-]|\s+(?=spend\s|\d+(?:\.\d+)?%|\$[\d,]+\s*(?:cash\s*)?back|(?:earn|get)\s+(?:\$[\d,]+|\d+(?:\.\d+)?%)|\+[\d,]+))/i);
     if (
       isDetailLine(line)
       && sepMatch
       && /[a-zA-Z]{2,}/.test(sepMatch[1])
       && sepMatch[1].length <= 60
-      && !/^(earn|get|spend|save|receive|enjoy|use|up\s+to|when\s+you)\b/i.test(sepMatch[1].trim())
+      && !/^(earn|get|spend|save|receive|enjoy|use|up\s+to|when\s+you|offer\s+valid|valid|exp|ends?)\b/i.test(sepMatch[1].trim())
     ) {
       const parsed = extractOfferFromText(sepMatch[1], line.slice(sepMatch[1].length), now);
       if (parsed) {
@@ -3150,7 +3153,7 @@ export function parseBankOffersText(rawText, { now = new Date() } = {}) {
     if (isDetailLine(line)) {
       if (pendingMerchant) {
         pendingDetails.push(line);
-      } else if (offers.length > 0 && (/\bexp(?:ires?)?[:\s]|\d+\s+days?\s+left/i.test(line))) {
+      } else if (offers.length > 0 && isExpiryLine(line)) {
         const exp = parseOfferExpiry(line, now);
         if (exp && !offers[offers.length - 1].expiresAt) {
           offers[offers.length - 1].expiresAt = exp;

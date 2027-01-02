@@ -374,6 +374,7 @@ describe('HTTP server and Streamable HTTP MCP E2E', () => {
     assert.deepEqual(toolNames, [
       'add_or_update_offer',
       'audit_missed_rewards',
+      'batch_add_offers',
       'get_coaching_plan',
       'get_personal_intelligence_brief',
       'get_spending_behavior',
@@ -381,6 +382,7 @@ describe('HTTP server and Streamable HTTP MCP E2E', () => {
       'list_active_offers_and_credits',
       'log_purchase',
       'recommend_card',
+      'reconcile_offers_with_transactions',
     ]);
 
     const rec = await mcpCall(READ_TOKEN, {
@@ -1570,6 +1572,660 @@ describe('Bank token crypto, card matcher, and 1-click Plaid Link endpoints', ()
       assert.equal(syncRes.transactions[1].category, 'department_stores');
     } finally {
       globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe('Offer sync, extension CORS, reconciliation, screenshot extraction, and MCP offer automation', () => {
+  const OWNER_UID = 'user-offer-1';
+  const READ_TOKEN = 'rcmcp_offer_read_111111';
+  const WRITE_TOKEN = 'rcmcp_offer_write_222222';
+  const EXACT_OFFER_KEYS = [
+    'cadence',
+    'cardId',
+    'cardName',
+    'category',
+    'createdAt',
+    'expiresAt',
+    'kind',
+    'maxReward',
+    'merchant',
+    'minSpend',
+    'ownerId',
+    'rewardAmount',
+    'rewardType',
+    'status',
+    'title',
+    'updatedAt',
+    'usedAmount',
+  ];
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const futureIso = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const pastIso = new Date(Date.now() - 10 * 86400000).toISOString().slice(0, 10);
+
+  function buildTestServer({ db, extraDeps = {} }) {
+    const app = createApp({
+      db,
+      requireFirebaseUser: (req, res, next) => {
+        if (req.headers.authorization === 'Bearer firebase-owner') {
+          req.user = { uid: OWNER_UID, email: 'offer@example.com' };
+          return next();
+        }
+        return res.status(401).json({ error: 'Unauthorized' });
+      },
+      authenticateMcpToken: async (req) => {
+        const match = String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
+        if (!match) return null;
+        const raw = match[1].trim();
+        const snap = await db
+          .collection('mcpTokens')
+          .where('tokenHash', '==', hashMcpToken(raw))
+          .limit(5)
+          .get();
+        const doc = snap.docs.find((d) => d.data()?.revoked !== true);
+        if (!doc) return null;
+        return { tokenId: doc.id, ownerId: doc.data().ownerId, scopes: doc.data().scopes };
+      },
+      ...extraDeps,
+    });
+    return new Promise((resolve) => {
+      const srv = app.listen(0, '127.0.0.1', () => {
+        resolve({ srv, url: `http://127.0.0.1:${srv.address().port}` });
+      });
+    });
+  }
+
+  function seedOfferDb(extra = {}) {
+    return createMockDb({
+      cards: {
+        'card-csp': {
+          ownerId: OWNER_UID,
+          name: 'Chase Sapphire Preferred',
+          issuer: 'Chase',
+          network: 'Visa',
+          last4: '4242',
+          annualFee: 95,
+          rewardCurrency: 'Chase Ultimate Rewards',
+          pointValueCents: 2.0,
+          pointsBalance: 10000,
+          redemptionMode: 'transfer_partners',
+          multipliers: { dining: 3, travel: 2, other: 1 },
+          monthlyCaps: {},
+          transferPartners: ['World of Hyatt'],
+        },
+        'card-gold': {
+          ownerId: OWNER_UID,
+          name: 'Amex Gold',
+          issuer: 'American Express',
+          network: 'Amex',
+          last4: '1004',
+          annualFee: 325,
+          rewardCurrency: 'Amex Membership Rewards',
+          pointValueCents: 2.0,
+          pointsBalance: 20000,
+          redemptionMode: 'transfer_partners',
+          multipliers: { dining: 4, groceries: 4, other: 1 },
+          monthlyCaps: {},
+          transferPartners: ['Delta SkyMiles'],
+        },
+      },
+      transactions: {
+        'tx-starbucks': {
+          ownerId: OWNER_UID,
+          cardId: 'card-csp',
+          cardName: 'Chase Sapphire Preferred',
+          merchant: 'Starbucks',
+          category: 'dining',
+          amount: 12,
+          date: todayIso,
+          source: 'manual',
+        },
+        'tx-sweetgreen': {
+          ownerId: OWNER_UID,
+          cardId: 'card-gold',
+          cardName: 'Amex Gold',
+          merchant: 'Sweetgreen',
+          category: 'dining',
+          amount: 24,
+          date: todayIso,
+          source: 'manual',
+        },
+      },
+      mcpTokens: {
+        tok_r: { ownerId: OWNER_UID, tokenHash: hashMcpToken(READ_TOKEN), scopes: ['read'], revoked: false },
+        tok_w: { ownerId: OWNER_UID, tokenHash: hashMcpToken(WRITE_TOKEN), scopes: ['read', 'write'], revoked: false },
+      },
+      ...extra,
+    });
+  }
+
+  async function mcpCall(baseUrl, token, payload) {
+    const res = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    return { res, json: await parseMcpResponse(res) };
+  }
+
+  it('supports MCP batch_add_offers, list_active_offers_and_credits scoring, reconcile, and log_purchase auto-use', async () => {
+    const db = seedOfferDb({
+      offers: {
+        'off-expired': {
+          ownerId: OWNER_UID,
+          cardId: 'card-csp',
+          cardName: 'Chase Sapphire Preferred',
+          kind: 'merchant_offer',
+          title: 'Old Merchant — $5 back',
+          merchant: 'Old Merchant',
+          category: 'other',
+          rewardType: 'flat_credit',
+          rewardAmount: 5,
+          minSpend: 10,
+          maxReward: 5,
+          usedAmount: 0,
+          cadence: 'once',
+          expiresAt: pastIso,
+          status: 'active',
+        },
+        'off-reactivate': {
+          ownerId: OWNER_UID,
+          cardId: 'card-csp',
+          cardName: 'Chase Sapphire Preferred',
+          kind: 'merchant_offer',
+          title: 'Target — $10 back on $50+',
+          merchant: 'Target',
+          category: 'department_stores',
+          rewardType: 'flat_credit',
+          rewardAmount: 10,
+          minSpend: 50,
+          maxReward: 10,
+          usedAmount: 10,
+          cadence: 'once',
+          expiresAt: pastIso,
+          status: 'expired',
+        },
+      },
+    });
+    const { srv, url } = await buildTestServer({ db });
+    try {
+      // Read-only denied on batch_add_offers and reconcile_offers_with_transactions
+      const deniedBatch = await mcpCall(url, READ_TOKEN, {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'batch_add_offers',
+          arguments: { cardId: 'card-csp', offers: [{ merchant: 'Starbucks', rewardAmount: 5 }] },
+        },
+      });
+      assert.equal(deniedBatch.json.result.isError, true);
+
+      const deniedRec = await mcpCall(url, READ_TOKEN, {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'reconcile_offers_with_transactions', arguments: {} },
+      });
+      assert.equal(deniedRec.json.result.isError, true);
+
+      // Write token bulk-adds offers, dedupes in-batch duplicate, reactivates expired, and enforces exact 17 keys
+      const batchRes = await mcpCall(url, WRITE_TOKEN, {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'batch_add_offers',
+          arguments: {
+            cardId: 'Chase Sapphire Preferred',
+            offers: [
+              { merchant: 'Starbucks', rewardType: 'flat_credit', rewardAmount: 3, minSpend: 10, expiresAt: futureIso },
+              { merchant: 'Starbucks', rewardType: 'flat_credit', rewardAmount: 3, minSpend: 10, expiresAt: futureIso }, // in-batch dup
+              { merchant: 'Target', rewardType: 'flat_credit', rewardAmount: 10, minSpend: 50, expiresAt: futureIso }, // reactivates off-reactivate
+              { merchant: 'Home Depot', rewardType: 'flat_credit', rewardAmount: 20, minSpend: 100, expiresAt: futureIso },
+              { merchant: 'Rare Boutique', rewardType: 'percent_back', rewardAmount: 5, expiresAt: futureIso },
+            ],
+          },
+        },
+      });
+      assert.equal(batchRes.res.status, 200);
+      assert.ok(!batchRes.json.result.isError);
+      const batchPayload = JSON.parse(batchRes.json.result.content[0].text);
+      assert.equal(batchPayload.createdCount, 3);
+      assert.equal(batchPayload.updatedCount, 1);
+      assert.equal(batchPayload.skippedCount, 1);
+      assert.equal(batchPayload.offersReconciled.autoUsedCount, 1); // Starbucks $12 matched >= $10 minSpend
+      assert.equal(batchPayload.offersReconciled.autoExpiredCount, 1); // off-expired expired
+      assert.ok(batchPayload.matchingSpendingCount >= 1);
+
+      const newOfferDoc = [...db.store.offers.entries()]
+        .find(([id, data]) => !id.startsWith('off-') && data.merchant === 'Home Depot')?.[1];
+      assert.ok(newOfferDoc);
+      assert.deepEqual(Object.keys(newOfferDoc).sort(), EXACT_OFFER_KEYS);
+      assert.equal(db.store.offers.get('off-reactivate').status, 'active');
+      assert.equal(db.store.offers.get('off-reactivate').usedAmount, 0);
+      assert.equal(db.store.offers.get('off-expired').status, 'expired');
+
+      // list_active_offers_and_credits with spending relevance scoring and filtering
+      const listAll = await mcpCall(url, READ_TOKEN, {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'list_active_offers_and_credits', arguments: { onlyMatchingSpending: false } },
+      });
+      const listAllPayload = JSON.parse(listAll.json.result.content[0].text);
+      assert.ok(listAllPayload.offers.length >= 2);
+      assert.ok(listAllPayload.offers.every((o) => ['high', 'medium', 'low'].includes(o.relevance)));
+
+      // Add a Chipotle offer that matches dining category spend ($36 < $50, 2 visits >= 2 -> medium)
+      await mcpCall(url, WRITE_TOKEN, {
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: 'batch_add_offers',
+          arguments: {
+            cardId: 'card-gold',
+            offers: [
+              { merchant: 'Chipotle', category: 'dining', rewardType: 'flat_credit', rewardAmount: 5, minSpend: 15, expiresAt: futureIso },
+            ],
+          },
+        },
+      });
+
+      const listMatched = await mcpCall(url, READ_TOKEN, {
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'tools/call',
+        params: { name: 'list_active_offers_and_credits', arguments: { onlyMatchingSpending: true } },
+      });
+      const listMatchedPayload = JSON.parse(listMatched.json.result.content[0].text);
+      assert.ok(listMatchedPayload.offers.some((o) => o.merchant === 'Chipotle' && o.relevance === 'medium'));
+      assert.ok(listMatchedPayload.offers.every((o) => o.relevance !== 'low'));
+      assert.ok(listMatchedPayload.offers.find((o) => o.merchant === 'Chipotle').matchReason);
+
+      // log_purchase auto-marks matching Chipotle offer as used
+      const logRes = await mcpCall(url, WRITE_TOKEN, {
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: {
+          name: 'log_purchase',
+          arguments: { cardId: 'card-gold', merchant: 'Chipotle', amount: 20, date: todayIso },
+        },
+      });
+      const logPayload = JSON.parse(logRes.json.result.content[0].text);
+      assert.equal(logPayload.offersReconciled.autoUsedCount, 1);
+      const chipotleOffer = [...db.store.offers.values()].find((o) => o.merchant === 'Chipotle');
+      assert.equal(chipotleOffer.status, 'used');
+      assert.equal(chipotleOffer.usedAmount, 5);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it('enforces extension CORS allowlist and supports /api/offers/wallet-cards, /sync, and /reconcile', async () => {
+    const db = seedOfferDb({
+      offers: {
+        'off-past': {
+          ownerId: OWNER_UID,
+          cardId: 'card-csp',
+          cardName: 'Chase Sapphire Preferred',
+          kind: 'merchant_offer',
+          title: 'Expired Coupon — $5 back',
+          merchant: 'Expired Coupon',
+          category: 'other',
+          rewardType: 'flat_credit',
+          rewardAmount: 5,
+          minSpend: 10,
+          maxReward: 5,
+          usedAmount: 0,
+          cadence: 'once',
+          expiresAt: pastIso,
+          status: 'active',
+        },
+      },
+    });
+    const { srv, url } = await buildTestServer({ db });
+    try {
+      // Allowed chrome-extension origin echoed on preflight
+      const okCors = await fetch(`${url}/api/offers/sync`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'chrome-extension://testextensionid' },
+      });
+      assert.equal(okCors.status, 204);
+      assert.equal(okCors.headers.get('access-control-allow-origin'), 'chrome-extension://testextensionid');
+      assert.match(okCors.headers.get('access-control-allow-headers') || '', /Authorization/i);
+
+      // Disallowed evil origin NOT echoed
+      const badCors = await fetch(`${url}/api/offers/sync`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://evil.example' },
+      });
+      assert.equal(badCors.status, 204);
+      assert.equal(badCors.headers.get('access-control-allow-origin'), null);
+
+      // GET /api/offers/wallet-cards with read MCP token
+      const cardsRes = await fetch(`${url}/api/offers/wallet-cards`, {
+        headers: {
+          Authorization: `Bearer ${READ_TOKEN}`,
+          Origin: 'chrome-extension://testextensionid',
+        },
+      });
+      assert.equal(cardsRes.status, 200);
+      assert.equal(cardsRes.headers.get('access-control-allow-origin'), 'chrome-extension://testextensionid');
+      const cardsBody = await cardsRes.json();
+      assert.equal(cardsBody.cards.length, 2);
+      assert.equal(cardsBody.activeOffersCount, 1);
+
+      // POST /api/offers/sync with read-only token returns 403
+      const readSync = await fetch(`${url}/api/offers/sync`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${READ_TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ offers: [{ merchant: 'Uber', rewardAmount: 5 }] }),
+      });
+      assert.equal(readSync.status, 403);
+
+      // POST /api/offers/sync auto-matches card by name/last4, dedupes, returns exact counts, and auto-reconciles
+      const syncRes = await fetch(`${url}/api/offers/sync`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${WRITE_TOKEN}`,
+          'Content-Type': 'application/json',
+          Origin: 'chrome-extension://testextensionid',
+        },
+        body: JSON.stringify({
+          cardName: 'Gold Card',
+          issuer: 'Amex',
+          last4: '1004',
+          offers: [
+            { merchant: 'Sweetgreen', rewardType: 'flat_credit', rewardAmount: 5, minSpend: 15, expiresAt: futureIso },
+            { merchant: 'Sweetgreen', rewardType: 'flat_credit', rewardAmount: 5, minSpend: 15, expiresAt: futureIso },
+            { merchant: 'Best Buy', rewardType: 'flat_credit', rewardAmount: 25, minSpend: 250, expiresAt: futureIso },
+          ],
+        }),
+      });
+      assert.equal(syncRes.status, 200);
+      assert.equal(syncRes.headers.get('access-control-allow-origin'), 'chrome-extension://testextensionid');
+      const syncBody = await syncRes.json();
+      assert.equal(syncBody.ok, true);
+      assert.equal(syncBody.createdCount, 2);
+      assert.equal(syncBody.addedCount, 2);
+      assert.equal(syncBody.skippedCount, 1);
+      assert.equal(syncBody.unmatchedCardCount, 0);
+      assert.equal(syncBody.resolvedCardId, 'card-gold');
+      assert.equal(syncBody.resolvedCardName, 'Amex Gold');
+      assert.equal(syncBody.autoUsedCount, 1);
+      assert.equal(syncBody.offersReconciled.autoUsedCount, 1);
+      assert.equal(syncBody.offersReconciled.autoExpiredCount, 1);
+
+      // Second sync with same offers skips all as duplicates
+      const dupSync = await fetch(`${url}/api/offers/sync`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${WRITE_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cardId: 'card-gold',
+          offers: [
+            { merchant: 'Best Buy', rewardType: 'flat_credit', rewardAmount: 25, minSpend: 250, expiresAt: futureIso },
+          ],
+        }),
+      });
+      const dupBody = await dupSync.json();
+      assert.equal(dupBody.createdCount, 0);
+      assert.equal(dupBody.skippedCount, 1);
+
+      // POST /api/offers/reconcile works with write token / Firebase user and marks expired & used
+      db.store.offers.set('off-late-exp', {
+        ownerId: OWNER_UID,
+        cardId: 'card-csp',
+        cardName: 'Chase Sapphire Preferred',
+        kind: 'merchant_offer',
+        title: 'Late Exp — $5',
+        merchant: 'Late Exp',
+        category: 'other',
+        rewardType: 'flat_credit',
+        rewardAmount: 5,
+        minSpend: 0,
+        maxReward: 5,
+        usedAmount: 0,
+        cadence: 'once',
+        expiresAt: pastIso,
+        status: 'active',
+      });
+      db.store.offers.set('off-late-used', {
+        ownerId: OWNER_UID,
+        cardId: 'card-csp',
+        cardName: 'Chase Sapphire Preferred',
+        kind: 'merchant_offer',
+        title: 'Starbucks — $2 back',
+        merchant: 'Starbucks',
+        category: 'dining',
+        rewardType: 'flat_credit',
+        rewardAmount: 2,
+        minSpend: 5,
+        maxReward: 2,
+        usedAmount: 0,
+        cadence: 'once',
+        expiresAt: futureIso,
+        status: 'active',
+      });
+
+      const recRes = await fetch(`${url}/api/offers/reconcile`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer firebase-owner', 'Content-Type': 'application/json' },
+      });
+      assert.equal(recRes.status, 200);
+      const recBody = await recRes.json();
+      assert.equal(recBody.ok, true);
+      assert.equal(recBody.autoExpiredCount, 1);
+      assert.equal(recBody.autoUsedCount, 1);
+      assert.equal(db.store.offers.get('off-late-exp').status, 'expired');
+      assert.equal(db.store.offers.get('off-late-used').status, 'used');
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it('validates /api/offers/extract-screenshot auth, MIME, size, SSRF, and mocked Vision LLM parsing', async () => {
+    const { extractOffersFromScreenshot } = await import('../src/server/offerSync.js');
+    const db = seedOfferDb();
+    const { srv, url } = await buildTestServer({ db });
+    try {
+      // MCP bearer token is rejected (Firebase auth only)
+      const mcpDenied = await fetch(`${url}/api/offers/extract-screenshot`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${WRITE_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ images: [{ base64: 'aGVsbG8=', mimeType: 'image/png' }], apiKey: 'k' }),
+      });
+      assert.equal(mcpDenied.status, 401);
+
+      // Invalid MIME -> 400
+      const badMime = await fetch(`${url}/api/offers/extract-screenshot`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer firebase-owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          images: [{ base64: 'aGVsbG8=', mimeType: 'image/gif' }],
+          provider: 'gemini',
+          apiKey: 'fake-key',
+        }),
+      });
+      assert.equal(badMime.status, 400);
+      assert.match((await badMime.json()).error, /unsupported MIME/i);
+
+      // Oversized image (>6 MB base64) -> 400
+      const hugeBase64 = 'A'.repeat(6 * 1024 * 1024 + 10);
+      const tooBig = await fetch(`${url}/api/offers/extract-screenshot`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer firebase-owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          images: [{ base64: hugeBase64, mimeType: 'image/png' }],
+          provider: 'gemini',
+          apiKey: 'fake-key',
+        }),
+      });
+      assert.equal(tooBig.status, 400);
+      assert.match((await tooBig.json()).error, /6 MB/i);
+
+      // SSRF custom endpoint -> 400
+      const ssrf = await fetch(`${url}/api/offers/extract-screenshot`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer firebase-owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          images: [{ base64: 'aGVsbG8=', mimeType: 'image/png' }],
+          provider: 'custom',
+          apiKey: 'fake-key',
+          customBaseUrl: 'http://127.0.0.1:9999/v1',
+        }),
+      });
+      assert.equal(ssrf.status, 400);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+
+    // Mock Gemini client directly to verify store: false, data URL stripping, markdown fence stripping, and dedupe
+    let capturedCall = null;
+    const mockGenai = {
+      interactions: {
+        async create(params) {
+          capturedCall = params;
+          return {
+            output_text: '```json\n[{"merchant":"Starbucks","rewardType":"percent_back","rewardAmount":10,"minSpend":0,"maxReward":5,"expiresAt":"2027-02-28","title":"Starbucks 10% back"},{"merchant":"Starbucks","rewardType":"percent_back","rewardAmount":10,"minSpend":0,"maxReward":5,"expiresAt":"2027-02-28","title":"Starbucks 10% back"}]\n```',
+          };
+        },
+      },
+    };
+    const extracted = await extractOffersFromScreenshot({
+      images: [{ base64: 'data:image/png;base64,aGVsbG8=', mimeType: 'image/png' }],
+      provider: 'gemini',
+      _genaiClient: mockGenai,
+    });
+    assert.equal(capturedCall.store, false);
+    assert.equal(capturedCall.input[1].data, 'aGVsbG8=');
+    assert.equal(capturedCall.input[1].mime_type, 'image/png');
+    assert.equal(extracted.provider, 'gemini');
+    assert.equal(extracted.offers.length, 1);
+    assert.equal(extracted.offers[0].merchant, 'Starbucks');
+    assert.equal(extracted.offers[0].maxReward, 5);
+
+    // Also verify POST /api/offers/extract-screenshot route with injected extractor
+    const routeTest = await buildTestServer({
+      db,
+      extraDeps: {
+        extractOffersFromScreenshot: async () => extracted,
+      },
+    });
+    try {
+      const okRes = await fetch(`${routeTest.url}/api/offers/extract-screenshot`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer firebase-owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          images: [{ base64: 'aGVsbG8=', mimeType: 'image/png' }],
+          provider: 'gemini',
+          apiKey: 'fake-key',
+        }),
+      });
+      assert.equal(okRes.status, 200);
+      const body = await okRes.json();
+      assert.equal(body.ok, true);
+      assert.equal(body.offers.length, 1);
+    } finally {
+      await new Promise((resolve) => routeTest.srv.close(resolve));
+    }
+  });
+
+  it('auto-reconciles matching offers during Plaid /api/bank/sync and returns offersReconciled', async () => {
+    const { encryptBankSecret } = await import('../src/server/bankTokenCrypto.js');
+    const encSecret = 'enc-key-offer-sync';
+    const db = seedOfferDb({
+      offers: {
+        'off-nike': {
+          ownerId: OWNER_UID,
+          cardId: 'card-csp',
+          cardName: 'Chase Sapphire Preferred',
+          kind: 'merchant_offer',
+          title: 'Nike — $25 back on $100+',
+          merchant: 'Nike',
+          category: 'online_shopping',
+          rewardType: 'flat_credit',
+          rewardAmount: 25,
+          minSpend: 100,
+          maxReward: 25,
+          usedAmount: 0,
+          cadence: 'once',
+          expiresAt: futureIso,
+          status: 'active',
+        },
+      },
+      bankConnections: {
+        conn_1: {
+          ownerId: OWNER_UID,
+          itemId: 'item_1',
+          institutionId: 'ins_chase',
+          institutionName: 'Chase',
+          accounts: [{ id: 'acc-csp', name: 'Sapphire Preferred', mask: '4242', type: 'credit', cardId: 'card-csp', cardName: 'Chase Sapphire Preferred' }],
+          accountCardMap: { 'acc-csp': 'card-csp' },
+          encryptedToken: encryptBankSecret('access-tok', encSecret),
+          cursor: 'cur_0',
+          status: 'connected',
+        },
+      },
+    });
+
+    const { srv, url } = await buildTestServer({
+      db,
+      extraDeps: {
+        plaidConfig: { clientId: 'cid', secret: 'sec', env: 'sandbox', encryptionSecret: encSecret },
+        plaid: {
+          async syncPlaidTransactions() {
+            return {
+              accounts: [{ id: 'acc-csp', name: 'Sapphire Preferred', mask: '4242', type: 'credit' }],
+              transactions: [
+                {
+                  externalId: 'plaid_nike_1',
+                  accountId: 'acc-csp',
+                  accountName: 'Sapphire Preferred',
+                  accountMask: '4242',
+                  accountType: 'credit',
+                  merchant: 'Nike.com',
+                  category: 'online_shopping',
+                  amount: 120,
+                  date: todayIso,
+                  source: 'plaid',
+                },
+              ],
+              removedIds: [],
+              nextCursor: 'cur_1',
+              hasMore: false,
+            };
+          },
+          async getPlaidAccounts() {
+            return { accounts: [] };
+          },
+        },
+      },
+    });
+    try {
+      const res = await fetch(`${url}/api/bank/sync`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer firebase-owner', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ connectionId: 'conn_1' }),
+      });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.syncedCount, 1);
+      assert.equal(body.offersReconciled.autoUsedCount, 1);
+      assert.equal(db.store.offers.get('off-nike').status, 'used');
+      assert.equal(db.store.offers.get('off-nike').usedAmount, 25);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
     }
   });
 });
